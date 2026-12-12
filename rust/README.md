@@ -2,8 +2,7 @@
 
 This is an altered implementation of the zlib library. See the original
 [license](../LICENSE). The safe algorithms live in `core`. C contracts,
-ABI conversions and raw pointer access live in `ffi`. The current library
-is partial. Check [progress](../docs/progress.md) before using it.
+ABI conversions and raw pointer access live in `ffi`. Check [progress](../docs/progress.md) before using it.
 
 ## Linux x86-64
 
@@ -20,8 +19,8 @@ links it with GNU ld and zlib's version script. This preserves both the
 unversioned and versioned APIs. The staged library, linker symlink and
 build metadata are in `build/rust/x86_64-unknown-linux-gnu/release/`.
 
-The ABI check compares the staged exports against the implemented subset
-of the pinned C library. It compiles a client once with the reference
+The ABI check compares the staged exports against all exports of
+the pinned C library. It compiles a client once with the reference
 headers and library and runs that binary against both builds. The client
 checks the actual library behind each function pointer and logs results
 under `build/rust-tests/`. Keep these traces identical for every API.
@@ -31,7 +30,13 @@ after staging. This Linux tool uses the installed nightly-2025-11-19
 toolchain and llvm-profdata-21 / llvm-cov-21. It combines C client calls
 against a separately instrumented library with Rust unit tests. Production
 coverage excludes test source files. Inspect the reported directory's
-`lines.txt` for each unsafe block and `coverage.json` for exact counts.
+`lines.txt` and `coverage.json` for exact counts. The audit checks the
+core thresholds and entry-point counts, then records every production
+unsafe block in `unsafe.txt`. It uses the first counted line of each
+block. The only expected exceptions are the panic handler and the
+Windows-only wide path opener. An executed block need not have taken
+every branch. Run `python3 rust/check.py --seeds 64` for extended
+differential testing. The default is seed 1.
 
 Run `make -C zlib-cross-matrix commit` to compare compressed streams
 byte for byte and cross-decompress both outputs. Use `milestone` in place of `commit`
@@ -90,3 +95,18 @@ in the pinned C implementation (gz_zero clears a zero-length buffer
 before initialization). Rust always fills the gap with zeros as specified.
 The regression compares with explicit zero writes. On a stalled direct
 write, Rust never retains the caller's unaccepted suffix for a later call.
+
+## Formatted output
+
+The pinned `gzwrite.c` disables gzprintf and gzvprintf while the public
+header still declares both. The release link includes `ffi/printf.c` for
+the platform's variadic ABI and vsnprintf. Rust owns the destination and
+implements capacity checks, buffering, error handling and compression.
+The shim uses two private hooks. The Linux version script hides both.
+
+The same reference-linked client uses weak symbols to detect the two
+extra exports. It compares compressed and transparent output with known
+formatted bytes sent through C gzwrite. It checks zero-length, oversized
+and embedded NUL results, plus retries on a full nonblocking pipe.
+There is no direct timing or return-code oracle for these functions
+in the pinned binary. The gzip benchmarks exercise the shared I/O path.

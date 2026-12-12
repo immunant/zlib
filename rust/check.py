@@ -8,6 +8,7 @@ import random
 import re
 import struct
 import subprocess
+import tempfile
 from stage import ROOT, RUST, host, tool
 
 REF = ROOT / "build/reference/current"
@@ -118,17 +119,14 @@ def symbols(directory):
 def abi():
     reference = symbols(REF)
     candidate = symbols(OUT)
-    expected = {
-        (kind, name)
-        for kind, name in reference
-        if kind == "A" or name.partition("@")[0] in IMPLEMENTED
-    }
+    # The pinned header declares these but gzwrite.c disables them.
+    expected = reference | {("T", "gzprintf"), ("T", "gzvprintf@@ZLIB_1.2.7.1")}
     if candidate != expected:
         raise ValueError(
             f"missing {expected-candidate}, unexpected {candidate-expected}"
         )
     functions = {name.partition("@")[0] for kind, name in candidate if kind == "T"}
-    if functions != IMPLEMENTED:
+    if functions != IMPLEMENTED | {"gzprintf", "gzvprintf"}:
         raise ValueError(f"missing API functions {IMPLEMENTED-functions}")
     for directory in (REF, OUT):
         dynamic = tool("readelf", "-dW", directory / "libz.so.1")
@@ -141,7 +139,35 @@ def abi():
         if not (directory / "libz.so").samefile(directory / "libz.so.1"):
             raise ValueError(f"incorrect linker name in {directory}")
     total = sum(kind == "T" for kind, _ in reference)
-    print(f"Matched SONAME and symbol versions for {len(functions)}/{total} functions")
+    print(
+        f"Matched SONAME and symbol versions for {total} reference functions plus gzprintf and gzvprintf"
+    )
+
+
+def original_clients():
+    """Repeat testshared with the actual binaries built by the reference Makefile."""
+    results = []
+    for directory in (REF, OUT):
+        env = dict(os.environ, LD_LIBRARY_PATH=str(directory))
+        for client in ("minigzipsh", "examplesh"):
+            loaded = subprocess.check_output(
+                [REF / client], env=dict(env, LD_TRACE_LOADED_OBJECTS="1"), text=True
+            )
+            if f"libz.so.1 => {directory / 'libz.so.1'} (" not in loaded:
+                raise ValueError(f"Unexpected loader resolution for {client}: {loaded}")
+        source = b"hello world\n"
+        packed = subprocess.check_output([REF / "minigzipsh"], env=env, input=source)
+        unpacked = subprocess.check_output(
+            [REF / "minigzipsh", "-d"], env=env, input=packed
+        )
+        if unpacked != source:
+            raise ValueError("Failed minigzip round trip")
+        with tempfile.TemporaryDirectory() as folder:
+            example = subprocess.check_output([REF / "examplesh"], env=env, cwd=folder)
+        results.append((packed, example))
+    if results[0] != results[1]:
+        raise ValueError("Original shared client output differs")
+    print("Original minigzipsh and examplesh matched without relinking")
 
 
 def compile_client(name):
@@ -253,6 +279,7 @@ def replay(name, candidate=OUT, seed=1):
             os.environ,
             LD_LIBRARY_PATH=str(directory),
             TEST_LIBRARY=str(directory / "libz.so.1"),
+            ZLIB_TEST_VARIANT=variant,
             ZLIB_TEST_SEED=str(seed),
         )
         logs.append(TEST / f"{name}.{variant}")
@@ -268,6 +295,7 @@ def replay(name, candidate=OUT, seed=1):
         "compress",
         "gzip_write",
         "gzip_read",
+        "formatted",
     ):
         print(f"{name}: {logs[0].stat().st_size} identical bytes of trace and output")
     else:
@@ -277,6 +305,7 @@ def replay(name, candidate=OUT, seed=1):
 CLIENTS = (
     "gzip_write",
     "gzip_read",
+    "formatted",
     "example",
     "checksums",
     "lifecycle",
@@ -300,6 +329,7 @@ if __name__ == "__main__":
         parser.error("--seeds must be positive")
     TEST.mkdir(parents=True, exist_ok=True)
     abi()
+    original_clients()
     for client in CLIENTS:
         replay(client)
     for seed in range(2, opts.seeds + 1):

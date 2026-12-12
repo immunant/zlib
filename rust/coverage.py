@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 import check
+from audit import audit
 from stage import ROOT, RUST, host, tool
 
 TOOLCHAIN = "+nightly-2025-11-19"  # branch counters and LLVM 21
@@ -36,6 +37,8 @@ def collect():
         "-Wl,-soname,libz.so.1,-z,defs,--gc-sections",
         "-Wl,-u,zlibVersion,-u,__llvm_profile_runtime",
         f"-Wl,--version-script={check.OUT / 'exports.map'}",
+        "-fPIC",
+        RUST / "ffi/printf.c",
         COV / "target" / target / "release/libz.a",
         profiler,
         "-o",
@@ -80,6 +83,7 @@ def collect():
     with (folder / "coverage.json").open("w") as output:
         run("llvm-cov-21", "export", *args, stdout=output)
     print(folder)
+    audit(folder)
 
 
 if __name__ == "__main__":

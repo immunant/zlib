@@ -41,6 +41,8 @@ def stage():
         "-Wl,-soname,libz.so.1,-z,defs,--gc-sections,--strip-debug",
         "-Wl,-u,zlibVersion",
         f"-Wl,--version-script={versions}",
+        "-fPIC",
+        str(RUST / "ffi/printf.c"),
         str(archive),
         "-o",
         str(library),

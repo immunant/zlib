@@ -350,3 +350,77 @@ extern "C" fn gzsetparams(file: Option<&mut File>, level: c_int, strategy: c_int
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+
+impl File {
+    // Keep the second half free for one bounded vsnprintf call.
+    fn vacate(&mut self) -> bool {
+        if self.stream.avail_in == 0 {
+            self.stream.next_in = self.input;
+            return true;
+        }
+        let end = self.stream.next_in.addr() - self.input.addr() + self.stream.avail_in as usize;
+        if end > self.size as usize {
+            self.pump(0);
+            if self.stream.avail_in != 0 {
+                // SAFETY: Only buffered writes leave pending input between
+                // calls. Compact the initialized suffix, allowing overlap.
+                unsafe {
+                    ptr::copy(
+                        self.stream.next_in,
+                        self.input,
+                        self.stream.avail_in as usize,
+                    );
+                }
+            }
+            self.stream.next_in = self.input;
+        }
+        self.stream.avail_in <= self.size
+    }
+}
+
+// SAFETY: Private shim symbol. The shim supplies its own writable pointer
+// slot and keeps the file exclusive through the matching end call.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_format_begin(file: Option<&mut File>, dest: *mut *mut c_char) -> c_int {
+    let Some(f) = writer(file) else {
+        return STREAM_ERROR;
+    };
+    if !f.init_write() || !f.zero() {
+        return f.err;
+    }
+    if !f.vacate() && f.again != 0 {
+        f.error(BUF_ERROR, c"stalled write on gzprintf");
+        return f.err;
+    }
+    if f.err != OK && f.again == 0 {
+        return f.err;
+    }
+    // SAFETY: vacate left the end of pending input within the first
+    // half of the allocation. gzbuffer caps size at INT_MAX.
+    unsafe {
+        *dest = f
+            .stream
+            .next_in
+            .add(f.stream.avail_in as usize)
+            .cast_mut()
+            .cast();
+    }
+    f.size as c_int
+}
+
+// SAFETY: Private shim symbol. Only called after a successful begin.
+// vsnprintf initialized len bytes whenever 0 < len < size.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_format_end(f: &mut File, len: c_int) -> c_int {
+    if len <= 0 || len as u32 >= f.size {
+        return 0;
+    }
+    f.stream.avail_in += len as u32;
+    f.x.pos = f.x.pos.wrapping_add(len.into());
+    f.vacate();
+    if f.err != OK && f.again == 0 {
+        f.err
+    } else {
+        len
+    }
+}
