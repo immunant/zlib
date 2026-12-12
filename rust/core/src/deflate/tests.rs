@@ -20,3 +20,18 @@ fn smallest_window_is_zlib_only() {
         assert!(Config::new(6, 8, bits, 8, 0).is_none());
     }
 }
+
+#[test]
+fn slide_rebases_both_hash_tables() {
+    let mut head = [0, 1, 32767, 32768, 32769, 65535];
+    let mut prev = [65535, 32768, 32767, 7];
+    history::History {
+        width: 32768,
+        window: &mut [],
+        prev: &mut prev,
+        head: &mut head,
+    }
+    .slide_hash();
+    assert_eq!(head, [0, 0, 0, 0, 1, 32767]);
+    assert_eq!(prev, [32767, 0, 0, 0]);
+}

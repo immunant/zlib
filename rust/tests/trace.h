@@ -28,13 +28,13 @@ struct counts {
     z_stream *stream;
     unsigned attempts;
     unsigned fail;
-    void *live[8];
+    void *live[12];
 };
 
 static void *allocate(void *context, unsigned n, unsigned size) {
     struct counts *c = context;
     unsigned id = ++c->attempts;
-    assert(id <= 8 && c->live[id - 1] == NULL);
+    assert(id <= 12 && c->live[id - 1] == NULL);
     printf("alloc %u %u %u\n", id, n, size);
     trace("inside alloc", 0, c->stream);
     if (id == c->fail) return NULL;
@@ -47,7 +47,7 @@ static void *allocate(void *context, unsigned n, unsigned size) {
 static void release(void *context, void *p) {
     struct counts *c = context;
     assert(p);
-    for (unsigned i = 0; i < 8; i++) {
+    for (unsigned i = 0; i < 12; i++) {
         if (c->live[i] == p) {
             trace("inside free", i + 1, c->stream);
             c->live[i] = NULL;

@@ -19,18 +19,18 @@ The decoder uses fixed-size tables, borrowed storage and a 48-bit lookahead
 for complete matches. Release builds omit the Rust backtrace runtime for RSS.
 
 Current partial results on Linux x86-64
-* Thirteen Rust tests, Clippy, seven benchmark tests and [original C tests](../build/encoder-c.log)
-  including infcover passed. The [ABI and differential checks](../build/encoder-check.log)
-  verified 53/93 function exports, z_stream and gz_header layouts, 24,874
+* Fourteen Rust tests, Clippy, seven benchmark tests and [original C tests](../build/defhist-c.log)
+  including infcover passed. The [ABI and differential checks](../build/defhist-check.log)
+  verified 56/93 function exports, z_stream and gz_header layouts, 24,874
   checksum and 2,647 lifecycle trace lines. All 5,017 inflate cases matched
   including partial input, invalid streams, in-place output, allocator failures,
   gzip headers and the data_type regression at an exact header boundary.
-* The [20-config](../build/matrix/encoder-commit.log) and
+* The [20-config](../build/matrix/defhist-commit.log) and
   [200-config](../build/matrix/back-milestone.log) samples passed
   180 and 6,600 Rust decompressions. Only C can produce streams so compressed
   byte comparisons are pending.
-* [Coverage](../build/coverage/tmpvjye1hyq/lines.txt) reached 1063/1077 core
-  lines and 331/346 core branches. Only the panic handler's unsafe abort
+* [Coverage](../build/coverage/tmpm55pxb7b/lines.txt) reached 1142/1157 core
+  lines and 349/366 core branches. Only the panic handler's unsafe abort
   in ffi/src/lib.rs was unexecuted. No API path should panic.
 * [Callback decoding](../build/bench-02zm8b49/summary.json) across 44
   workloads measured 0.95252× runtime and at most 0.99020× peak RSS.
@@ -53,7 +53,12 @@ used bits, bounds and cleanup matched 18,657 trace lines including all
 five allocation failures. [Nine memory levels](../build/bench-p06ugyjr/summary.json)
 measured 0.83192× runtime and at most 0.98410× peak RSS.
 
-Next implement deflate dictionaries, window hashing and stream copies.
+Deflate dictionary loading, hash chains and copies matched 2,242,806
+bytes including window slides and allocation failures. The [dictionary
+benchmark](../build/bench-x3sw2_lg/summary.json) measured 0.76020×
+runtime and at most 1.02000× peak RSS.
+
+Next generate Huffman codes and emit stored, fixed and dynamic blocks.
 Compression, gzip file I/O, full matrix, extended fuzzing, performance and
 final acceptance remain pending until the missing APIs are available.
 No known blockers.

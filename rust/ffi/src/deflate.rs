@@ -139,17 +139,8 @@ unsafe extern "C" fn deflateInit2_(
         (*p).w_size = width;
         (*p).w_mask = width - 1;
         (*p).encoder.configure(&config);
-        (*p).window = allocate(s, width, 2).cast();
-        (*p).prev = allocate(s, width, 2).cast();
-        (*p).head = allocate(s, (*p).encoder.hash_size, 2).cast();
-        let count = (*p).encoder.lit_bufsize;
-        (*p).pending_buf = allocate(s, count, 4).cast();
-        (*p).pending_buf_size = (count * 4).into();
-        if (*p).window.is_null()
-            || (*p).prev.is_null()
-            || (*p).head.is_null()
-            || (*p).pending_buf.is_null()
-        {
+        (*p).pending_buf_size = ((*p).encoder.lit_bufsize * 4).into();
+        if !allocate_buffers(s, p) {
             (*p).status = FINISH;
             (*s).msg = crate::zError(MEM_ERROR);
             deflateEnd(s);
@@ -351,3 +342,24 @@ pub extern "C" fn compressBound_z(len: usize) -> usize {
 pub extern "C" fn compressBound(len: c_ulong) -> c_ulong {
     c_ulong::try_from(compressBound_z(len as usize)).unwrap_or(c_ulong::MAX)
 }
+
+// SAFETY: Called with a newly allocated, configured State. Its buffer
+// fields are either null or copied from the source during deflateCopy.
+// Overwrite all four before testing for failure so cleanup owns only new
+// buffers. Each callback may fail independently.
+unsafe fn allocate_buffers(s: *mut Stream, p: *mut State) -> bool {
+    // SAFETY: Init or copy has supplied valid configuration sizes and a
+    // live allocator. None of the products exceed uInt.
+    unsafe {
+        (*p).window = allocate(s, (*p).w_size, 2).cast();
+        (*p).prev = allocate(s, (*p).w_size, 2).cast();
+        (*p).head = allocate(s, (*p).encoder.hash_size, 2).cast();
+        (*p).pending_buf = allocate(s, (*p).encoder.lit_bufsize, 4).cast();
+        !(*p).window.is_null()
+            && !(*p).prev.is_null()
+            && !(*p).head.is_null()
+            && !(*p).pending_buf.is_null()
+    }
+}
+
+mod history;

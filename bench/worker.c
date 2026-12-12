@@ -39,6 +39,9 @@ static void *resolve(const char *name) {
 DECLARE(deflateInit2_);
 DECLARE(deflate);
 DECLARE(deflateEnd);
+DECLARE(deflateSetDictionary);
+DECLARE(deflateGetDictionary);
+DECLARE(deflateCopy);
 DECLARE(deflateReset);
 DECLARE(deflateResetKeep);
 DECLARE(deflateBound_z);
@@ -171,6 +174,23 @@ static size_t synchronize(void) {
     memcpy(output, &s.total_in, sizeof(s.total_in));
     CHECK(fn_inflateEnd(&s) == Z_OK);
     return sizeof(s.total_in);
+}
+
+static size_t encoder_dictionary(void) {
+    z_stream s = {0}, copy;
+    unsigned len;
+    if (tracking) {
+        s.zalloc = track_alloc;
+        s.zfree = track_free;
+    }
+    CHECK(fn_deflateInit2_(&s, 6, Z_DEFLATED, 15, 8, Z_DEFAULT_STRATEGY,
+                           ZLIB_VERSION, sizeof(s)) == Z_OK);
+    CHECK(fn_deflateSetDictionary(&s, input, input_len) == Z_OK);
+    CHECK(fn_deflateCopy(&copy, &s) == Z_OK);
+    CHECK(fn_deflateGetDictionary(&copy, output, &len) == Z_OK);
+    CHECK(fn_deflateEnd(&copy) == Z_OK);
+    CHECK(fn_deflateEnd(&s) == Z_OK);
+    return len;
 }
 
 static size_t dictionary(void) {
@@ -401,6 +421,13 @@ int main(int argc, char **argv) {
         CHECK(input);
         memcpy(input + input_len, "\0\0\xff\xff", 4);
         input_len += 4;
+    } else if (!strcmp(op, "deflate-dict")) {
+        operation = encoder_dictionary;
+        LOAD(deflateInit2_);
+        LOAD(deflateSetDictionary);
+        LOAD(deflateGetDictionary);
+        LOAD(deflateCopy);
+        LOAD(deflateEnd);
     } else if (!strcmp(op, "inflate-dict")) {
         operation = dictionary;
         LOAD(inflateInit2_);
@@ -467,7 +494,8 @@ int main(int argc, char **argv) {
     }
     long rss = peak_kib();
     if (operation == stream || operation == callback_stream || operation == lifecycle ||
-        operation == encoder_lifecycle || operation == dictionary || operation == synchronize) {
+        operation == encoder_lifecycle || operation == encoder_dictionary ||
+        operation == dictionary || operation == synchronize) {
         tracking = 1;
         batch(1, &elapsed);
         CHECK(!live);

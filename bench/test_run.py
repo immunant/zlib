@@ -59,13 +59,14 @@ class Harness(unittest.TestCase):
             "inflate-dict",
             "inflate-init",
             "deflate-init",
+            "deflate-dict",
         ]
         cases = list(
             run.cases(
                 self.worker, self.library, [run.CORPUS / "fields.c"], ops, self.path
             )
         )
-        self.assertEqual(len(cases), 30)
+        self.assertEqual(len(cases), 31)
         for name, args in cases:
             with self.subTest(name=name):
                 record = run.measure(

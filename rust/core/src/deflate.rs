@@ -1,6 +1,7 @@
 //! Encoder state and size calculations adapted from deflate.h, deflate.c,
 //! trees.c and compress.c. The C allocator observes the entire state size.
 use core::ffi::{c_long, c_ulong};
+pub mod history;
 
 pub struct Config {
     pub wrap: i32,
@@ -140,6 +141,7 @@ impl Encoder {
         self.bi_used = 0;
         self.init_block();
         if !keep {
+            self.slid = 0;
             (
                 self.good_match,
                 self.max_lazy_match,

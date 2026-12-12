@@ -96,6 +96,7 @@ def cases(worker, ref, files, ops, scratch):
             ("adler32", None, (0,)),
             ("crc32", None, (0,)),
             ("inflate-dict", None, (0,)),
+            ("deflate-dict", None, (0,)),
             ("inflate-sync", None, (0,)),
         ]:
             one_shot = encode == "deflate" and "uncompress" in ops
@@ -176,6 +177,7 @@ def measure(worker, libs, args, count, settings):
                 "deflate",
                 "inflate",
                 "deflate-init",
+                "deflate-dict",
                 "inflate-init",
                 "inflate-dict",
                 "inflate-sync",
@@ -258,6 +260,7 @@ def main():
             *OPS,
             "uncompress",
             "deflate-init",
+            "deflate-dict",
             "inflate-init",
             "inflate-dict",
             "inflate-sync",
@@ -312,6 +315,8 @@ def main():
                 batch = counts[int(args[1]) - 1]
             elif args[0] == "inflate-init":
                 batch = 320_000
+            elif args[0] == "deflate-dict":
+                batch = 80
             elif args[0] == "inflate-dict":
                 batch = 6000
             elif args[0] == "uncompress":
