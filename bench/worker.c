@@ -43,6 +43,9 @@ DECLARE(inflateInit2_);
 DECLARE(inflate);
 DECLARE(inflateEnd);
 DECLARE(inflateReset);
+DECLARE(inflateSetDictionary);
+DECLARE(inflateGetDictionary);
+DECLARE(inflateCopy);
 DECLARE(gzdopen);
 DECLARE(gzbuffer);
 DECLARE(gzread);
@@ -97,6 +100,22 @@ static size_t lifecycle(void) {
     CHECK(fn_inflateEnd(&s) == Z_OK && !s.state);
     memcpy(output, &s.adler, sizeof(s.adler));
     return sizeof(s.adler);
+}
+
+static size_t dictionary(void) {
+    z_stream s = {0}, copy;
+    unsigned len;
+    if (tracking) {
+        s.zalloc = track_alloc;
+        s.zfree = track_free;
+    }
+    CHECK(fn_inflateInit2_(&s, -15, ZLIB_VERSION, sizeof(s)) == Z_OK);
+    CHECK(fn_inflateSetDictionary(&s, input, input_len) == Z_OK);
+    CHECK(fn_inflateCopy(&copy, &s) == Z_OK);
+    CHECK(fn_inflateGetDictionary(&copy, output, &len) == Z_OK);
+    CHECK(fn_inflateEnd(&copy) == Z_OK);
+    CHECK(fn_inflateEnd(&s) == Z_OK);
+    return len;
 }
 
 static size_t stream(void) {
@@ -234,6 +253,13 @@ int main(int argc, char **argv) {
         LOAD(inflateInit2_);
         LOAD(inflateReset);
         LOAD(inflateEnd);
+    } else if (!strcmp(op, "inflate-dict")) {
+        operation = dictionary;
+        LOAD(inflateInit2_);
+        LOAD(inflateSetDictionary);
+        LOAD(inflateCopy);
+        LOAD(inflateGetDictionary);
+        LOAD(inflateEnd);
     } else if (!strcmp(op, "deflate") || !strcmp(op, "inflate")) {
         operation = stream;
         writing = !strcmp(op, "deflate");
@@ -279,7 +305,7 @@ int main(int argc, char **argv) {
         fflush(stdout);
     }
     long rss = peak_kib();
-    if (operation == stream || operation == lifecycle) {
+    if (operation == stream || operation == lifecycle || operation == dictionary) {
         tracking = 1;
         batch(1, &elapsed);
         CHECK(!live);

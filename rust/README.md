@@ -35,4 +35,4 @@ coverage excludes test source files. Inspect the reported directory's
 
 Until a codec is available use `make -C zlib-cross-matrix commit MODE=c-only`
 for the matrix control. Run the [benchmark](../bench/README.md) with
-`--ops adler32 crc32` to compare all currently implemented workloads.
+`--ops adler32 crc32 inflate-init inflate-dict` to compare all currently implemented workloads.

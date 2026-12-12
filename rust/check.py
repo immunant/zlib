@@ -36,6 +36,9 @@ IMPLEMENTED = {
     "inflateSyncPoint",
     "inflateCodesUsed",
     "inflateGetHeader",
+    "inflateSetDictionary",
+    "inflateGetDictionary",
+    "inflateCopy",
 }
 
 

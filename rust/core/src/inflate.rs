@@ -144,3 +144,29 @@ impl Inflate {
         ((self.back as c_long) << 16) + low as c_long
     }
 }
+
+impl Inflate {
+    /// Append history without reading any uninitialized bytes in the window.
+    /// Until the ring is full the valid prefix ends at wnext.
+    pub fn append_history(&mut self, window: &mut [core::mem::MaybeUninit<u8>], data: &[u8]) {
+        fn write(dest: &mut [core::mem::MaybeUninit<u8>], src: &[u8]) {
+            for (slot, &byte) in dest.iter_mut().zip(src) {
+                slot.write(byte);
+            }
+        }
+        let size = window.len();
+        self.wsize = size as u32;
+        if data.len() >= size {
+            write(window, &data[data.len() - size..]);
+            self.wnext = 0;
+            self.whave = self.wsize;
+            return;
+        }
+        let start = self.wnext as usize;
+        let first = (size - start).min(data.len());
+        write(&mut window[start..start + first], &data[..first]);
+        write(&mut window[..data.len() - first], &data[first..]);
+        self.wnext = ((start + data.len()) & (size - 1)) as u32;
+        self.whave = self.wsize.min(self.whave + data.len() as u32);
+    }
+}

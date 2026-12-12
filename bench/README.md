@@ -68,3 +68,8 @@ Use 320,000 sequences per batch for each window setting from 8 through
 15, plus -15, 31 and 47. Run it separately from the 132 corpus workloads
 so the baseline keeps the same weighting. It uses the same paired timing,
 RSS and allocation checks as the streaming benchmarks.
+
+Use the supplemental `--ops inflate-dict` to exercise window management.
+Each batch runs 6,000 raw inflate initializations, installing a corpus file
+as the dictionary, copying the stream, extracting history from the copy
+and ending both streams. Compare the extracted bytes with C for each file.

@@ -31,18 +31,22 @@ Checksum milestone passed.
   [200](../build/matrix/checksums-milestone.log) configuration controls
   passed with 60 and 2,200 byte comparisons, respectively. Both were C-only.
 
-Inflate lifecycle support brings the verified ABI to 28/93 exports.
-C assertions confirmed z_stream and gz_header size, alignment and field
-offsets. Seven Rust tests, Clippy, six benchmark tests, original C tests
-and the C-only 20-config control passed. All 1,901 lifecycle trace lines
-matched, including allocation failure and cleanup for invalid settings.
+Inflate lifecycle, dictionary and copy support bring the verified ABI
+to 31/93 exports. C assertions confirmed z_stream and gz_header layouts.
+All 2,647 lifecycle trace lines matched including ring wrap, stream copies,
+resize and allocation failures. Seven Rust tests, Clippy, six benchmark
+tests, [C tests](../build/dict-c.log) and the [C-only 20-config
+control](../build/matrix/dict-commit.log) passed.
 [Init/reset/end](../build/bench-za1g_0yx/summary.json) measured 0.99078×
 runtime and at most 1.06206× peak RSS across 11 window settings.
-[Current coverage](../build/coverage/tmpqxmoe4k2/lines.txt) reached 202/204
-core lines and 48/48 core branches. The resize free in
-rust/ffi/src/inflate.rs (configure) cannot run until a window exists.
+[Dictionary and copy](../build/bench-5iz14jxp/summary.json) measured
+1.00138× runtime and at most 1.07548× peak RSS across 11 files after
+matching C copy order and skipping empty transfers.
+[Current coverage](../build/coverage/tmpxv34e7zx/lines.txt) reached
+223/225 core lines and 50/50 core branches. The unsafe Adler check in
+ffi/src/inflate.rs inflateSetDictionary needs a decoded dictionary ID.
 
-Next add inflate dictionary, history and copy support. Test each allocation
-failure and cover window release on resize. Inflate decoding, deflate,
-one-shot APIs, gzip, malformed-stream comparisons, full coverage, performance
-and final acceptance remain pending. No known blockers.
+Next implement inflate Huffman tables, then stream decoding and wrapper
+validation. Deflate, one-shot APIs, gzip, malformed-stream comparisons,
+full coverage, performance and final acceptance remain pending because
+neither codec is available yet. No known blockers.

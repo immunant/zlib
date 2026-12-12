@@ -259,3 +259,140 @@ unsafe extern "C" fn inflateGetHeader(s: *mut Stream, header: *mut GzHeader) -> 
     }
     OK
 }
+
+// SAFETY: The caller holds exclusive access to an initialized decoder.
+// Its window, when present, is a separate allocation of 1 << wbits bytes.
+unsafe fn update_window(state: &mut State, data: &[u8]) -> c_int {
+    let size = 1u32 << state.decoder.wbits;
+    if state.window.is_null() {
+        // SAFETY: checked verified the allocator. The size is at most 32768.
+        state.window = unsafe { allocate(state.owner, size, 1) }.cast();
+        if state.window.is_null() {
+            state.decoder.mode = Mode::Mem;
+            return MEM_ERROR;
+        }
+    }
+    // SAFETY: This allocation is exclusive, distinct from input, and may
+    // contain uninitialized bytes beyond the live history prefix.
+    let window = unsafe { core::slice::from_raw_parts_mut(state.window.cast(), size as usize) };
+    state.decoder.append_history(window, data);
+    OK
+}
+
+// SAFETY: Unique zlib.h export. The caller lends a stream and a readable
+// dictionary of len bytes, disjoint from the private state and window.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn inflateSetDictionary(
+    s: *mut Stream,
+    dictionary: *const u8,
+    len: c_uint,
+) -> c_int {
+    // SAFETY: The caller lends the stream exclusively for this operation.
+    let Some(state) = (unsafe { checked(s) }) else {
+        return STREAM_ERROR;
+    };
+    if state.decoder.wrap != 0 && state.decoder.mode != Mode::Dict {
+        return STREAM_ERROR;
+    }
+    if len != 0 && dictionary.is_null() {
+        return STREAM_ERROR;
+    }
+    if state.decoder.mode == Mode::Dict {
+        // SAFETY: The input contract is the same as for adler32.
+        let id = unsafe { crate::adler32(1, dictionary, len) };
+        if id != state.decoder.check {
+            return DATA_ERROR;
+        }
+    }
+    // Only the last window's worth of bytes can survive a large update.
+    let keep = (len as usize).min(1 << state.decoder.wbits);
+    let data = if keep == 0 {
+        &[]
+    } else {
+        // SAFETY: The non-null caller buffer contains the entire suffix,
+        // whose length is bounded by 32768 even on 32-bit targets.
+        unsafe { core::slice::from_raw_parts(dictionary.wrapping_add(len as usize - keep), keep) }
+    };
+    // SAFETY: The checked stream owns its window and data does not alias it.
+    let rc = unsafe { update_window(state, data) };
+    if rc == OK {
+        state.decoder.havedict = 1;
+    }
+    rc
+}
+
+// SAFETY: Unique zlib.h export. Non-null output pointers must be writable
+// for the history and its length respectively, outside the private state.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn inflateGetDictionary(
+    s: *mut Stream,
+    dictionary: *mut u8,
+    len: *mut c_uint,
+) -> c_int {
+    // SAFETY: The caller lends the stream for this query.
+    let Some(state) = (unsafe { checked(s) }) else {
+        return STREAM_ERROR;
+    };
+    let have = state.decoder.whave as usize;
+    if have != 0 && !dictionary.is_null() {
+        let next = state.decoder.wnext as usize;
+        // SAFETY: The valid prefix [0, have) is initialized, next <= have,
+        // and the caller provides room for both disjoint pieces in order.
+        unsafe {
+            if next < have {
+                ptr::copy_nonoverlapping(state.window.add(next), dictionary, have - next);
+            }
+            if next != 0 {
+                ptr::copy_nonoverlapping(state.window, dictionary.add(have - next), next);
+            }
+        }
+    }
+    if !len.is_null() {
+        // SAFETY: The non-null length pointer is writable by contract.
+        unsafe {
+            *len = state.decoder.whave;
+        }
+    }
+    OK
+}
+
+// SAFETY: Unique inflateCopy export. The caller lends a source stream and
+// distinct writable destination storage. The destination may be uninitialized.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn inflateCopy(dest: *mut Stream, source: *mut Stream) -> c_int {
+    // SAFETY: The source stream is exclusively lent for this operation.
+    let Some(state) = (unsafe { checked(source) }) else {
+        return STREAM_ERROR;
+    };
+    if dest.is_null() || dest == source {
+        return STREAM_ERROR;
+    }
+    // SAFETY: The source owns its internal allocations. Its callbacks provide
+    // disjoint aligned storage or null. Copy only initialized window bytes.
+    // Raw stream copies preserve potentially uninitialized fields. The table
+    // indices are relative to the decoder and need no pointer adjustment.
+    unsafe {
+        let copy = allocate(source, 1, size_of::<State>() as c_uint).cast::<State>();
+        if copy.is_null() {
+            return MEM_ERROR;
+        }
+        copy.write_bytes(0, 1);
+        let mut window = ptr::null_mut();
+        if !state.window.is_null() {
+            window = allocate(source, 1 << state.decoder.wbits, 1).cast::<u8>();
+            if window.is_null() {
+                release(source, copy.cast());
+                return MEM_ERROR;
+            }
+        }
+        ptr::copy_nonoverlapping(source, dest, 1);
+        ptr::copy_nonoverlapping(state, copy, 1);
+        (*copy).owner = dest;
+        if !window.is_null() {
+            ptr::copy_nonoverlapping(state.window, window, state.decoder.whave as usize);
+        }
+        (*copy).window = window;
+        (*dest).state = copy.cast();
+    }
+    OK
+}

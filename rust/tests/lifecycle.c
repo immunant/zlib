@@ -109,7 +109,71 @@ static void lifecycle(int bits, unsigned fail) {
         assert(!c.live[i]);
 }
 
+static void history(z_stream *s) {
+    Bytef data[32768];
+    unsigned n = UINT_MAX;
+    int rc = inflateGetDictionary(s, data, &n);
+    trace("history", rc, s);
+    assert(rc == Z_OK && n <= sizeof(data));
+    printf("history bytes %u\n", n);
+    for (unsigned i = 0; i < n; ++i) printf("%02x", data[i]);
+    putchar('\n');
+    unsigned len = 0;
+    assert(inflateGetDictionary(s, NULL, &len) == Z_OK && n == len);
+    assert(inflateGetDictionary(s, data, NULL) == Z_OK);
+}
+
+static void dictionaries(int bits, unsigned fail, int with_window) {
+    z_stream s = {0}, copy = {0};
+    struct counts c = {.stream = &s, .fail = fail};
+    s.opaque = &c;
+    s.zalloc = allocate;
+    s.zfree = release;
+    Bytef data[35000];
+    for (unsigned i = 0; i < sizeof(data); ++i)
+        data[i] = (Bytef)(i * 73 + i / 127);
+    printf("dictionary %d %u %d\n", bits, fail, with_window);
+    CALL(inflateInit2(&s, bits));
+    if (!s.state) goto done;
+    history(&s);
+    if (with_window) {
+        const unsigned lengths[] = {0, 1, 255, 10, 230, 30, 32768, 325, 35000, 27};
+        for (unsigned i = 0; i < sizeof(lengths)/sizeof(*lengths); ++i) {
+            int rc = inflateSetDictionary(&s, data, lengths[i]);
+            trace("set", rc, &s);
+            history(&s);
+            if (rc != Z_OK) break;
+        }
+        CALL(inflateResetKeep(&s));
+        history(&s);
+    }
+    CALL(inflateCopy(NULL, &s));
+    CALL(inflateCopy(&copy, &s));
+    trace("copy destination", 0, &copy);
+    if (copy.state) {
+        history(&copy);
+        CALL(inflateReset2(&s, -13));
+        history(&s);
+        history(&copy);
+        trace("copy reset", inflateReset(&copy), &copy);
+        history(&copy);
+        trace("copy end", inflateEnd(&copy), &copy);
+    }
+    CALL(inflateEnd(&s));
+done:
+    for (unsigned i = 0; i < 8; i++) assert(!c.live[i]);
+}
+
 int main(void) {
+    VERIFY_LOADED(inflateGetDictionary);
+    VERIFY_LOADED(inflateSetDictionary);
+    VERIFY_LOADED(inflateCopy);
+    for (unsigned fail = 0; fail <= 4; ++fail) {
+        dictionaries(-8, fail, 1);
+        dictionaries(-15, fail, 1);
+        dictionaries(15, fail, 1);
+        dictionaries(-15, fail, 0);
+    }
     VERIFY_LOADED(inflateInit_);
     VERIFY_LOADED(inflateInit2_);
     VERIFY_LOADED(inflateResetKeep);
