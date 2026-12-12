@@ -96,8 +96,12 @@ The gzip file layer uses the target CRT for file descriptors and errno.
 A seek before the first gzputc or close exposed uninitialized gap bytes
 in the pinned C implementation (gz_zero clears a zero-length buffer
 before initialization). Rust always fills the gap with zeros as specified.
-The regression compares with explicit zero writes. On a stalled direct
-write, Rust never retains the caller's unaccepted suffix for a later call.
+The regression compares with explicit zero writes. After a stalled
+direct write the C implementation leaves its input cursor pointing into
+caller memory. Rust snapshots the pending suffix for a subsequent flush.
+The snapshot may temporarily require a larger buffer and can return a
+memory error if allocation fails. The caller may reuse its own buffer
+immediately without changing the pending data.
 
 ## Formatted output
 

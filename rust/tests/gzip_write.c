@@ -95,6 +95,29 @@ static void stalled(void) {
     assert(gzclose(f)==Z_OK && close(p[0])==0);
 }
 
+// gz_comp can leave direct input pending across a nonblocking stall.
+// Keep the C input alive through flush and check every retried byte.
+static void stalled_direct(unsigned len) {
+    int p[2];
+    assert(!pipe2(p,O_NONBLOCK));
+    unsigned char buf[4096]={0}, src[4096];
+    assert(len<=sizeof(src));
+    for (unsigned i=0;i<len;i++) src[i]=(unsigned char)(i*17);
+    while (write(p[1],buf,sizeof(buf))>0) {}
+    assert(errno==EAGAIN);
+    gzFile f=gzdopen(p[1],"wTN");
+    assert(f);
+    CALL(gzbuffer(f,32));
+    CALL(gzwrite(f,src,len));
+    CALL(gzflush(f,Z_SYNC_FLUSH));
+    while (read(p[0],buf,sizeof(buf))>0) {}
+    assert(errno==EAGAIN);
+    CALL(gzflush(f,Z_SYNC_FLUSH));
+    assert(read(p[0],buf,sizeof(buf))==(ssize_t)len);
+    assert(!memcmp(src,buf,len));
+    assert(!gzclose(f) && !close(p[0]));
+}
+
 int main(void) {
     VERIFY_LOADED(gzopen);
     VERIFY_LOADED(gzopen64);
@@ -109,6 +132,8 @@ int main(void) {
     assert(gztell(NULL)==-1 && gzoffset(NULL)==-1);
     gzclearerr(NULL);
     stalled();
+    stalled_direct(32);
+    stalled_direct(4096);
     char tmp[]="/tmp/zlib-write-XXXXXX";
     assert(mkdtemp(tmp) && chdir(tmp)==0);
     const char *path="test.gz";

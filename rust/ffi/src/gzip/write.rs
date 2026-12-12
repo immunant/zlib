@@ -219,9 +219,28 @@ impl File {
                 self.x.pos = self.x.pos.wrapping_add(n.into());
                 left -= n as usize;
                 if !ok {
-                    // The caller retains any suffix that was not accepted.
-                    self.stream.avail_in = 0;
-                    self.stream.next_in = ptr::null();
+                    // A later flush retries unconsumed input. Snapshot it
+                    // before returning ownership of the caller's buffer.
+                    let pending = self.stream.avail_in as usize;
+                    // SAFETY: The caller still lends pending bytes starting
+                    // at next_in. All prior buffered input was drained, so
+                    // realloc can move our private buffer without losing
+                    // any live cursors. A failed realloc leaves input valid.
+                    unsafe {
+                        if pending > 2 * self.size as usize {
+                            let grown = libc::realloc(self.input.cast(), pending).cast::<u8>();
+                            if grown.is_null() {
+                                self.stream.avail_in = 0;
+                                self.stream.next_in = ptr::null();
+                                self.again = 0;
+                                self.error(MEM_ERROR, c"");
+                                return 0;
+                            }
+                            self.input = grown;
+                        }
+                        ptr::copy_nonoverlapping(self.stream.next_in, self.input, pending);
+                    }
+                    self.stream.next_in = self.input;
                     return if self.again != 0 { len - left } else { 0 };
                 }
             }
