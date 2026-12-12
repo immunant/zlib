@@ -72,7 +72,7 @@ def collect():
         library,
         *objects,
         f"-instr-profile={profile}",
-        "-ignore-filename-regex=/tests.rs$",
+        r"-ignore-filename-regex=/tests\.rs$|/registry/src/",
     ]
     run("llvm-cov-21", "report", *args)
     with (folder / "lines.txt").open("w") as output:

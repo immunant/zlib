@@ -79,4 +79,17 @@ int main(void) {
         run(9+i%7,1+i%9,i,(unsigned[]){1,3,257,262,1024,16384,65537}[i%7]);
     }
     run(15,8,7,131072);
+    // No longer match is possible after a full 258-byte match, even
+    // when the tuning threshold is larger than the format maximum.
+    z_stream s={0};
+    VERIFY_LOADED(deflateTune);
+    memset(data,'x',4096);
+    CALL(deflateInit(&s,6));
+    CALL(deflateTune(&s,8,16,300,128));
+    s.next_in=data;
+    s.avail_in=4096;
+    s.next_out=dest;
+    s.avail_out=sizeof(dest);
+    record(&s,"tuned",deflate(&s,Z_FINISH));
+    CALL(deflateEnd(&s));
 }

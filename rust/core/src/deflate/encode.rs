@@ -34,7 +34,7 @@ impl Encoder {
     fn longest(&mut self, h: &History<'_>, mut candidate: usize) -> u32 {
         let pos = self.strstart as usize;
         let limit = pos.saturating_sub(h.width - MIN_LOOKAHEAD);
-        let nice = (self.nice_match as u32).min(self.lookahead) as usize;
+        let nice = (self.nice_match as u32).min(self.lookahead).min(258) as usize;
         let mut chain = self.max_chain_length;
         if self.prev_length >= self.good_match {
             chain >>= 2;
@@ -43,22 +43,22 @@ impl Encoder {
         if best >= 258 {
             return 258.min(self.lookahead);
         }
-        let scan: &[u8; 258] = h.window[pos..pos + 258].try_into().unwrap();
+        // Include the preceding byte in both views. When switching from
+        // fast to lazy search the inherited length can be zero. The
+        // two-byte tail comparison then starts one byte before the match.
+        let scan: &[u8; 259] = h.window[pos - 1..pos + 258].try_into().unwrap();
+        let mut tail: [u8; 2] = scan[best..best + 2].try_into().unwrap();
         loop {
-            let m: &[u8; 258] = h.window[candidate..candidate + 258].try_into().unwrap();
-            // A change from fast to lazy search can preserve a zero length.
-            // Both positions exceed zero, so C then checks the preceding byte.
-            if m[best] == scan[best]
-                && h.window[candidate + best - 1] == h.window[pos + best - 1]
-                && m[..2] == scan[..2]
-            {
-                let len = common(scan, m);
+            let m: &[u8; 259] = h.window[candidate - 1..candidate + 258].try_into().unwrap();
+            if m[best..best + 2] == tail && m[1..3] == scan[1..3] {
+                let len = common(scan[1..].try_into().unwrap(), m[1..].try_into().unwrap());
                 if len > best {
                     self.match_start = candidate as u32;
                     best = len;
                     if len >= nice {
                         break;
                     }
+                    tail = scan[best..best + 2].try_into().unwrap();
                 }
             }
             let next = h.prev[candidate & (h.width - 1)] as usize;

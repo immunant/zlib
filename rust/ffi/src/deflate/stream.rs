@@ -421,7 +421,7 @@ impl Driver<'_> {
 // SAFETY: Unique zlib.h symbol. Caller lends a live stream or null and
 // the indicated readable input and writable output during the call.
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn deflate(s: *mut Stream, flush: c_int) -> c_int {
+pub(crate) unsafe extern "C" fn deflate(s: *mut Stream, flush: c_int) -> c_int {
     // SAFETY: Validate private state and cursors before constructing the
     // driver. Initialize the reachable overlay prefix before borrowing as bytes.
     unsafe {

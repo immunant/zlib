@@ -83,3 +83,10 @@ Release builds use no_std with abort-on-panic to avoid loading Rust's
 backtrace machinery. The abort call in ffi/src/lib.rs is a last resort
 for internal bugs. No C input should reach it. The instrumented coverage
 build leaves this unsafe block unexecuted.
+
+The gzip file layer uses the target CRT for file descriptors and errno.
+A seek before the first gzputc or close exposed uninitialized gap bytes
+in the pinned C implementation (gz_zero clears a zero-length buffer
+before initialization). Rust always fills the gap with zeros as specified.
+The regression compares with explicit zero writes. On a stalled direct
+write, Rust never retains the caller's unaccepted suffix for a later call.

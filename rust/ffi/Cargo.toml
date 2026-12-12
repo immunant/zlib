@@ -10,4 +10,5 @@ name = "z"
 crate-type = ["staticlib"]
 
 [dependencies]
+libc = {version="0.2", default-features=false}
 zlib-core = { path = "../core" }

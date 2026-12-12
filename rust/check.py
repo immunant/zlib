@@ -14,6 +14,30 @@ REF = ROOT / "build/reference/current"
 OUT = ROOT / "build/rust" / host() / "release"
 TEST = ROOT / "build/rust-tests"
 IMPLEMENTED = {
+    "gzopen",
+    "gzopen64",
+    "gzdopen",
+    "gzbuffer",
+    "gzrewind",
+    "gzseek",
+    "gzseek64",
+    "gztell",
+    "gztell64",
+    "gzoffset",
+    "gzoffset64",
+    "gzeof",
+    "gzerror",
+    "gzclearerr",
+    "gzclose",
+    "gzclose_r",
+    "gzclose_w",
+    "gzwrite",
+    "gzfwrite",
+    "gzputc",
+    "gzputs",
+    "gzflush",
+    "gzsetparams",
+
     "zlibVersion",
     "zlibCompileFlags",
     "zError",
@@ -236,6 +260,7 @@ def replay(name, candidate=OUT, seed=1):
         "deflate_stream",
         "deflate_params",
         "compress",
+        "gzip_write",
     ):
         print(f"{name}: {logs[0].stat().st_size} identical bytes of trace and output")
     else:
@@ -243,6 +268,7 @@ def replay(name, candidate=OUT, seed=1):
 
 
 CLIENTS = (
+    "gzip_write",
     "example",
     "checksums",
     "lifecycle",

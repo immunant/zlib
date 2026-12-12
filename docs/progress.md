@@ -19,18 +19,18 @@ The decoder uses fixed-size tables, borrowed storage and a 48-bit lookahead
 for complete matches. Release builds omit the Rust backtrace runtime for RSS.
 
 Current partial results on Linux x86-64
-* Fifteen Rust tests, Clippy, seven benchmark tests and [original C tests](../build/compress-c.log)
-  including infcover passed. The [ABI and differential checks](../build/compress-check.log)
-  verified 63/93 function exports, z_stream and gz_header layouts, 24,874
+* Seventeen Rust tests, Clippy, seven benchmark tests and [original C tests](../build/writer-c.log)
+  including infcover passed. The [ABI and differential checks](../build/writer-check.log)
+  verified 86/93 function exports, z_stream and gz_header layouts, 24,874
   checksum and 2,647 lifecycle trace lines. All 5,017 inflate cases matched
   including partial input, invalid streams, in-place output, allocator failures,
   gzip headers and the data_type regression at an exact header boundary.
-* The [20-config](../build/matrix/compress-commit.log) and
+* The [20-config](../build/matrix/writer-commit.log) and
   [200-config](../build/matrix/compress-milestone.log) samples matched 60
   and 2,200 compressed streams byte for byte. All 720 and 26,400
   decompressions passed across the four producer and consumer pairs.
-* [Coverage](../build/coverage/tmprqz1ihmt/lines.txt) reached 1738/1778 core
-  lines and 559/588 core branches. Only the panic handler's unsafe abort
+* [Coverage](../build/coverage/tmpv21fuyv6/lines.txt) reached 1778/1818 core
+  lines and 557/586 core branches. Only the panic handler's unsafe abort
   in ffi/src/lib.rs was unexecuted. No API path should panic.
 * [306 implemented workloads](../build/bench-s9mr1snv/summary.json) averaged
   0.74684× C runtime and at most 1.06505× peak RSS. One-shot compression
@@ -42,20 +42,15 @@ Current partial results on Linux x86-64
   The four uncompress APIs matched 5,548,218 bytes. The pinned example
   runs against both builds with NO_GZCOMPRESS until gzip files work.
 
-Deflate lifecycle, dictionaries, copies and allocation failures match
-the pinned reference. The block encoder uses ten-bit heap indices for
-large alphabets. Fixed code generation accounts for 18 uncovered lines
-because it runs at compile time.
+Gzip opens, seeks and writes matched 678,565 bytes of traces and output.
+The [110 affected cases](../build/bench-2p_h635d/summary.json) averaged
+0.87430× runtime (gzwrite 0.95849×), maximum RSS 1.04957× after caching
+two-byte match tails. Parameter tests include oversized nice lengths.
+Rust zero-fills seek gaps even when C leaks uninitialized bytes before
+the first gzputc or close. See the Rust README for safety differences.
 
-Streaming compression matched 19,534,657 bytes of output and call traces,
-including one-byte writes, flushes, copies and split gzip headers.
-The pending buffer grows its initialized prefix on demand. Priming and
-level or strategy changes matched 3,099,337 bytes, including retries
-and a regression where lazy search inherited zero match length.
-
-Next integrate the gzip handle and writer drafts in build/gzprep, then
-implement reads. The pinned gzwrite.c disables gzprintf and gzvprintf
-despite their zlib.h declarations. Implement and test those separately
-since neither reference symbol is available. Gzip file benchmarks,
-full matrix, extended fuzzing, platform packaging and final acceptance
-are pending while APIs remain incomplete. No known blockers.
+Next integrate the gzip read draft in build/gzprep. The pinned gzwrite.c
+disables gzprintf and gzvprintf despite their zlib.h declarations. Test
+these separately against explicit writes. Reader benchmarks, full matrix,
+extended fuzzing, platform packaging and final acceptance await completion
+of the file APIs. No known blockers.

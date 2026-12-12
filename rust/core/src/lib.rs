@@ -5,4 +5,5 @@
 pub mod adler;
 pub mod crc;
 pub mod deflate;
+pub mod gzip;
 pub mod inflate;

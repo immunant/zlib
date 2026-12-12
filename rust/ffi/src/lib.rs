@@ -185,6 +185,7 @@ pub extern "C" fn crc32_combine64(first: c_ulong, second: c_ulong, len: i64) -> 
 }
 
 mod deflate;
+mod gzip;
 mod inflate;
 mod stream;
 
