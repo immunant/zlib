@@ -33,6 +33,23 @@ against a separately instrumented library with Rust unit tests. Production
 coverage excludes test source files. Inspect the reported directory's
 `lines.txt` for each unsafe block and `coverage.json` for exact counts.
 
-Until a codec is available use `make -C zlib-cross-matrix commit MODE=c-only`
-for the matrix control. Run the [benchmark](../bench/README.md) with
-`--ops adler32 crc32 inflate-init inflate-dict` to compare all currently implemented workloads.
+Run `make -C zlib-cross-matrix commit MODE=inflate` to decompress C
+streams using both implementations. Use `milestone` in place of `commit`
+for the 200-configuration corpus sample. The [benchmark](../bench/README.md)
+can run `--ops inflate adler32 crc32` and the supplemental
+`--ops inflate-init inflate-dict` against the staged library.
+
+The differential inflate client replays pinned C streams, input mutations,
+truncations, random bytes and public test vectors from infcover.c. It also
+checks allocation failures, partially decoded copies, flush boundaries,
+in-place decoding and gzip header fields. Each record of
+`build/rust-tests/inflate.cases` contains seven little-endian 32-bit
+integers (window bits, input length, input chunk, output capacity, flush,
+allocation to fail and validation flag) followed by the input bytes.
+Compare `inflate.reference` and `inflate.rust` as binary files since
+they include the actual output interleaved with each call's trace.
+
+Release builds use no_std with abort-on-panic to avoid loading Rust's
+backtrace machinery. The abort call in ffi/src/lib.rs is a last resort
+for internal bugs. No C input should reach it. The instrumented coverage
+build leaves this unsafe block unexecuted.

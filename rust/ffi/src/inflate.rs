@@ -396,3 +396,207 @@ unsafe extern "C" fn inflateCopy(dest: *mut Stream, source: *mut Stream) -> c_in
     }
     OK
 }
+
+use zlib_core::inflate::decode::Header;
+
+// SAFETY: inflateGetHeader borrows a writable C header with initialized
+// buffer pointers and capacities for each non-null pointer. Optional fields
+// are written individually because the rest may still be uninitialized.
+unsafe fn put_header(h: *mut GzHeader, event: Header<'_>) {
+    if h.is_null() {
+        return;
+    }
+    // SAFETY: The caller lends this header and its separate writable buffers.
+    // The copy stays within the advertised capacity and supplied input.
+    unsafe {
+        match event {
+            Header::NotGzip => (*h).done = -1,
+            Header::Text(v) => (*h).text = v,
+            Header::Time(v) => (*h).time = v as c_ulong,
+            Header::Os(v) => {
+                (*h).xflags = (v & 255) as c_int;
+                (*h).os = (v >> 8) as c_int;
+            }
+            Header::ExtraLength(v) => (*h).extra_len = v,
+            Header::Absent(mode) => match mode {
+                Mode::Extra => (*h).extra = ptr::null_mut(),
+                Mode::Name => (*h).name = ptr::null_mut(),
+                _ => (*h).comment = ptr::null_mut(),
+            },
+            Header::Field(mode, n, data) => {
+                let (buf, index, max) = match mode {
+                    Mode::Extra if !(*h).extra.is_null() => {
+                        ((*h).extra, (*h).extra_len.wrapping_sub(n), (*h).extra_max)
+                    }
+                    Mode::Name if !(*h).name.is_null() => ((*h).name, n, (*h).name_max),
+                    Mode::Comment if !(*h).comment.is_null() => ((*h).comment, n, (*h).comm_max),
+                    _ => return,
+                };
+                if index < max {
+                    let size = data.len().min((max - index) as usize);
+                    ptr::copy_nonoverlapping(data.as_ptr(), buf.add(index as usize), size);
+                }
+            }
+            Header::Done(v) => {
+                (*h).hcrc = v;
+                (*h).done = 1;
+            }
+        }
+    }
+}
+
+// SAFETY: Unique zlib.h export. The caller lends an initialized stream,
+// readable input and writable output of the advertised lengths. Input must
+// remain readable until consumed. Private state is separate from both.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn inflate(s: *mut Stream, flush: c_int) -> c_int {
+    // SAFETY: The caller lends the stream and private state exclusively.
+    let Some(state) = (unsafe { checked(s) }) else {
+        return STREAM_ERROR;
+    };
+    // SAFETY: inflate requires initialized next/avail fields, including a
+    // writable next_out even for zero capacity. No other fields are read.
+    let (src, n, dst, m) = unsafe {
+        (
+            (*s).next_in,
+            (*s).avail_in as usize,
+            (*s).next_out,
+            (*s).avail_out as usize,
+        )
+    };
+    if dst.is_null()
+        || (src.is_null() && n != 0)
+        || n > isize::MAX as usize
+        || m > isize::MAX as usize
+    {
+        return STREAM_ERROR;
+    }
+    match state.decoder.mode {
+        Mode::Mem => return MEM_ERROR,
+        Mode::Sync => return STREAM_ERROR,
+        _ => {}
+    }
+    let d = &mut state.decoder;
+    // SAFETY: The history prefix contains exactly whave initialized bytes.
+    // The immutable window is separate from caller input and output.
+    let window = if d.whave == 0 {
+        &[][..]
+    } else {
+        unsafe { core::slice::from_raw_parts(state.window, d.whave as usize) }
+    };
+    // SAFETY: Input is readable until consumed. Header writes may use the
+    // output buffer, so wait until they finish before borrowing output.
+    let mut p = unsafe {
+        let data = if n == 0 {
+            &[][..]
+        } else {
+            core::slice::from_raw_parts(src, n)
+        };
+        d.header(data, |event| put_header(state.header, event))
+    };
+    // In-place inflation can put compressed bytes at the far end of the
+    // output allocation. Extend the writable prefix as input is consumed.
+    loop {
+        let start = p.read;
+        let next = src.wrapping_add(start);
+        let capacity = if start == n || src.wrapping_add(n).addr() <= dst.addr() {
+            m
+        } else {
+            m.min(next.addr().saturating_sub(dst.addr()))
+        };
+        // SAFETY: These disjoint slices exclude consumed input and stop
+        // before any unread bytes. Output may still be uninitialized.
+        let (input, output) = unsafe {
+            (
+                if start == n {
+                    &[][..]
+                } else {
+                    core::slice::from_raw_parts(next, n - start)
+                },
+                core::slice::from_raw_parts_mut(dst.cast(), capacity),
+            )
+        };
+        p.read = 0;
+        p = d.decode(input, output, window, flush, p);
+        p.read += start;
+        if capacity == m
+            || p.read == start
+            || p.written != capacity
+            || !matches!(d.mode, Mode::Match | Mode::Copy | Mode::Lit)
+        {
+            break;
+        }
+    }
+    // SAFETY: Every increment of written follows a literal, stored copy
+    // or match copied from initialized history or earlier output. The
+    // exclusive output borrow has ended and no other bytes are read.
+    let produced = unsafe { core::slice::from_raw_parts(dst, p.written) };
+    let checked_output = d.mode == Mode::Check && d.bits >= 32;
+    if checked_output {
+        d.checksum(produced, &mut p);
+    }
+    if checked_output || d.mode == Mode::Length {
+        let start = p.read;
+        // SAFETY: Only the unread input suffix is needed for the gzip length.
+        // It does not intersect the output prefix produced above.
+        let rest = if start == n {
+            &[][..]
+        } else {
+            unsafe { core::slice::from_raw_parts(src.add(start), n - start) }
+        };
+        p.read = 0;
+        d.trailer(rest, &mut p);
+        p.read += start;
+    }
+    // SAFETY: Offsets are bounded by avail_in and avail_out. Update the
+    // public cursor fields before any window allocator callback, as in C.
+    unsafe {
+        (*s).next_in = src.wrapping_add(p.read);
+        (*s).avail_in = (n - p.read) as c_uint;
+        (*s).next_out = dst.add(p.written);
+        (*s).avail_out = (m - p.written) as c_uint;
+        if let Some(msg) = p.message {
+            (*s).msg = msg.as_ptr();
+        }
+        if let Some(check) = p.adler {
+            (*s).adler = check as c_ulong;
+        }
+        if checked_output {
+            (*s).total_out = (*s).total_out.wrapping_add(p.written as c_ulong);
+        }
+    }
+    if d.mode == Mode::Dict {
+        return 2;
+    }
+    let pending = if checked_output { &[][..] } else { produced };
+    if d.wsize != 0
+        || (!pending.is_empty() && d.mode < Mode::Bad && (d.mode < Mode::Check || flush != 4))
+    {
+        // SAFETY: The checked state is exclusive. Output is separate from
+        // the private window and pending contains only initialized bytes.
+        if unsafe { update_window(state, pending) } != OK {
+            return MEM_ERROR;
+        }
+    }
+    let d = &mut state.decoder;
+    d.checksum(pending, &mut p);
+    // SAFETY: Init/reset initialized totals and the decoder exclusively
+    // owns the live stream. C unsigned counters wrap at their native width.
+    unsafe {
+        (*s).total_in = (*s).total_in.wrapping_add(p.read as c_ulong);
+        (*s).total_out = (*s).total_out.wrapping_add(pending.len() as c_ulong);
+        if let Some(check) = p.adler {
+            (*s).adler = check as c_ulong;
+        }
+        (*s).data_type = d.bits as c_int
+            + 64 * d.last as c_int
+            + 128 * c_int::from(d.mode == Mode::Type)
+            + 256 * c_int::from(matches!(d.mode, Mode::LenStart | Mode::CopyStart));
+    }
+    match d.mode {
+        Mode::Done => 1,
+        Mode::Bad => DATA_ERROR,
+        _ if flush == 4 || (p.read == 0 && pending.is_empty()) => -5,
+        _ => OK,
+    }
+}

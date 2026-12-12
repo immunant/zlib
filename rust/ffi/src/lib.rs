@@ -1,6 +1,20 @@
 //! C ABI for the Rust port of zlib. See the root LICENSE.
 #![deny(unsafe_op_in_unsafe_fn)]
 #![allow(non_snake_case)]
+#![cfg_attr(all(not(test), panic = "abort"), no_std)]
+
+// Keep the static C library independent of the Rust unwinder and backtrace
+// runtime. The release profile already requires aborting on panic.
+#[cfg(all(not(test), panic = "abort"))]
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+    // SAFETY: The C runtime provides abort with no arguments or return.
+    unsafe extern "C" {
+        fn abort() -> !;
+    }
+    // SAFETY: abort has no preconditions.
+    unsafe { abort() }
+}
 
 use core::ffi::{c_char, c_int, c_uint, c_ulong};
 use zlib_core::{adler, crc};

@@ -3,10 +3,11 @@
 //! widths and store offsets instead of pointers into the decoding tables.
 
 use core::ffi::{c_long, c_ulong};
+pub mod decode;
 pub mod tables;
 
 #[repr(u32)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Mode {
     Head = 0,
     Flags,

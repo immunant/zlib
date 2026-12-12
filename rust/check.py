@@ -1,6 +1,10 @@
 """Verify exported Linux ABI and replay a reference-linked C client."""
 
 import os
+import io
+import random
+import re
+import struct
 import subprocess
 from stage import ROOT, RUST, host, tool
 
@@ -39,6 +43,7 @@ IMPLEMENTED = {
     "inflateSetDictionary",
     "inflateGetDictionary",
     "inflateCopy",
+    "inflate",
 }
 
 
@@ -76,7 +81,7 @@ def abi():
     print(f"Matched SONAME and symbol versions for {len(functions)}/{total} functions")
 
 
-def replay(name, candidate=OUT):
+def compile_client(name):
     client = TEST / name
     subprocess.run(
         [
@@ -99,6 +104,80 @@ def replay(name, candidate=OUT):
         ],
         check=True,
     )
+    return client
+
+
+def inflate_cases():
+    env = dict(
+        os.environ, LD_LIBRARY_PATH=str(REF), TEST_LIBRARY=str(REF / "libz.so.1")
+    )
+    streams = io.BytesIO(subprocess.check_output([compile_client("streams")], env=env))
+    rng = random.Random(1)
+    cases = bytearray()
+    count = 0
+
+    def add(bits, data, chunk=65536, room=65536, flush=0, fail=0, validate=1):
+        nonlocal count
+        count += 1
+        cases.extend(
+            struct.pack("<7i", bits, len(data), chunk, room, flush, fail, validate)
+        )
+        cases.extend(data)
+
+    while line := streams.readline():
+        bits, length = map(int, line.split())
+        data = streams.read(length)
+        add(bits, data, room=16400)
+        add(bits, data, room=0)
+        if bits == 31:
+            add(32, data)
+        # Exercise a header ending at the end of the supplied input.
+        if bits > 0:
+            add(bits, data, chunk=2 if bits == 15 else 10)
+        for chunk, room in [(1, 257), (3, 7), (6, 258), (137, 510), (65536, 65536)]:
+            add(bits, data, chunk, room)
+        for flush in (1, 2, 3, 4, 5, 6):
+            add(bits, data, 131, 259, flush)
+        for fail in (1, 2):
+            add(bits, data, 65536, 310, fail=fail)
+        if bits > 0:
+            add(47, data)
+            add(bits, data[:-1] + bytes([data[-1] ^ 255]), validate=0)
+        for cut in (0, 1, 2, 4, 7, length // 2, length - 5, length - 1):
+            add(bits, data[:cut])
+        for index in [0, 1, 2, 3, length - 8, length - 4, length - 1] + [
+            rng.randrange(length) for _ in range(32)
+        ]:
+            bad = bytearray(data)
+            bad[index] ^= 1 << rng.randrange(8)
+            add(bits, bad)
+
+    # Replay public-API vectors from the exact reference checkout.
+    source = (REF / "test/infcover.c").read_text()
+    for match in re.finditer(
+        r'(inf|try)\(((?:"[0-9a-fA-F ]+"\s*)+),\s*"[^"]+",\s*(-?\d+)(?:,\s*(-?\d+),\s*(\d+))?',
+        source,
+    ):
+        kind, raw, step, bits, room = match.groups()
+        data = bytes(int(byte, 16) for byte in raw.replace('"', "").split())
+        if kind == "try":
+            bits = 47 if int(step) < 0 else -15
+        elif not bits:
+            continue
+        add(int(bits), data)
+        add(int(bits), data, 1, 17)
+        if kind == "inf":
+            add(int(bits), data, int(step) or 65536, int(room) or 65536)
+    for _ in range(1024):
+        add(rng.choice([-15, -8, 15, 47]), rng.randbytes(rng.randrange(1, 80)))
+    (TEST / "inflate.cases").write_bytes(cases)
+    print(f"inflate: {count} fixtures")
+    return cases
+
+
+def replay(name, candidate=OUT):
+    client = compile_client(name)
+    cases = inflate_cases() if name == "inflate" else None
     logs = []
     for variant, directory in (("reference", REF), ("rust", candidate)):
         env = dict(
@@ -108,12 +187,17 @@ def replay(name, candidate=OUT):
         )
         logs.append(TEST / f"{name}.{variant}")
         with logs[-1].open("wb") as f:
-            subprocess.run([client], env=env, stdout=f, check=True, timeout=60)
+            subprocess.run(
+                [client], env=env, input=cases, stdout=f, check=True, timeout=60
+            )
     subprocess.run(["cmp", *logs], check=True)
-    print(f"{name}: {len(logs[0].read_bytes().splitlines())} identical trace lines")
+    if cases is not None:
+        print(f"{name}: {logs[0].stat().st_size} identical bytes of trace and output")
+    else:
+        print(f"{name}: {len(logs[0].read_bytes().splitlines())} identical trace lines")
 
 
-CLIENTS = ("checksums", "lifecycle")
+CLIENTS = ("checksums", "lifecycle", "inflate")
 
 
 if __name__ == "__main__":
