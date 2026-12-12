@@ -22,8 +22,19 @@ fn noncanonical_combination_retains_bit_32() {
 
 #[test]
 fn block_boundaries() {
-    let bytes = [255; NMAX * 2 + 17];
-    for n in [15, 16, 17, NMAX - 1, NMAX, NMAX + 1, bytes.len()] {
+    let bytes = [255; NMAX * 3 + 17];
+    for n in [
+        15,
+        16,
+        17,
+        NMAX - 1,
+        NMAX,
+        NMAX + 1,
+        5551,
+        5552,
+        5553,
+        bytes.len(),
+    ] {
         let mut a = 65535u64;
         let mut b = a;
         for _ in 0..n {
@@ -34,5 +45,21 @@ fn block_boundaries() {
             update(u32::MAX, &bytes[..n]),
             ((a % 65521) | ((b % 65521) << 16)) as u32
         );
+    }
+}
+
+#[test]
+fn paired_columns_keep_distinct_weights() {
+    let mut data = [0; NMAX * 2 + 16];
+    for (i, byte) in data.iter_mut().enumerate() {
+        *byte = (i * 37 + i / 16) as u8;
+    }
+    for n in [16, 31, NMAX - 1, NMAX, NMAX + 1, data.len()] {
+        let (mut a, mut b) = (1u32, 0u32);
+        for &byte in &data[..n] {
+            a = (a + u32::from(byte)) % BASE;
+            b = (b + a) % BASE;
+        }
+        assert_eq!(update(1, &data[..n]), a | (b << 16));
     }
 }

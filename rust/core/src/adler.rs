@@ -1,9 +1,10 @@
 //! Adler-32, adapted from Mark Adler's adler32.c. See the root LICENSE.
 
 const BASE: u32 = 65521;
-// Even with two initial 16-bit sums of 65535, the largest possible
-// second sum after this many bytes is 4,294,773,495, which fits u32.
-const NMAX: usize = 5552;
+// At most 128 rows of 16 bytes. Two column sums fit in a u16
+// (2 * 128 * 255 = 65,280). Even starting at 65,535, the second
+// Adler sum stays below 2^32 before reduction.
+const NMAX: usize = 2048;
 
 #[inline]
 fn subtract_once(value: u32, base: u32) -> u32 {
@@ -25,18 +26,22 @@ pub fn update(seed: u32, data: &[u8]) -> u32 {
         if !rows.is_empty() {
             // Keep independent sums per column so LLVM can vectorize the loop.
             // Every previous row contributes to all 16 prefixes of the next.
-            let mut columns = [0u32; 16];
-            let mut previous = [0u32; 16];
+            // Pair its columns before widening since they have equal weight.
+            // Keep individual columns for the final position-dependent sum.
+            let mut columns = [0u16; 16];
+            let mut previous = [0u32; 8];
             for row in rows {
+                for i in 0..8 {
+                    previous[i] += u32::from(columns[i] + columns[i + 8]);
+                }
                 for i in 0..16 {
-                    previous[i] += columns[i];
-                    columns[i] += u32::from(row[i]);
+                    columns[i] += u16::from(row[i]);
                 }
             }
-            b += rows.len() as u32 * 16 * a;
-            for i in 0..16 {
-                b += 16 * previous[i] + (16 - i as u32) * columns[i];
-                a += columns[i];
+            b += rows.len() as u32 * 16 * a + 16 * previous.iter().sum::<u32>();
+            for (i, &column) in columns.iter().enumerate() {
+                b += (16 - i as u32) * u32::from(column);
+                a += u32::from(column);
             }
         }
         for &byte in tail {

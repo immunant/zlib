@@ -29,7 +29,7 @@ no_std with the existing abort handler and native link.
 
 | Production Rust | Lines before | Lines after | Unsafe blocks before | Unsafe blocks after |
 | --- | ---: | ---: | ---: | ---: |
-| core | 2,630 | 4,911 | 0 | 0 |
+| core | 2,630 | 4,916 | 0 | 0 |
 | ffi | 3,949 | 3,055 | 169 | 184 |
 
 The count excludes the C variadic shim. More individually scoped unsafe

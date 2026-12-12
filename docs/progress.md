@@ -54,5 +54,9 @@ tested library byte for byte. All 328 workloads averaged 0.75218× C,
 with peak RSS at most 1.04737×. Table and block tests also passed.
 The runtime ratio rose 0.75% from baseline. Paired checks show a
 slowdown in Adler-32 despite an identical compiled checksum body.
-Next verify the paired-column checksum optimization on the full suite
-and publish final measurements.
+Paired-column Adler-32 now limits chunks to 2,048 bytes to fit
+two columns into 16 bits. Its 28 Rust tests, 64 seeds and full matrix
+passed. Lines reached 97.15% and branches 91.38%. All four archived
+subsystem builds passed the remaining workloads. The revised 328-case
+run measured 0.72126× C runtime and at most 1.08732× C RSS. Next
+finish the direct Rust comparison and publish acceptance data.
