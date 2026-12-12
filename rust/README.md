@@ -37,7 +37,7 @@ Run `make -C zlib-cross-matrix commit MODE=inflate` to decompress C
 streams using both implementations. Use `milestone` in place of `commit`
 for the 200-configuration corpus sample. The [benchmark](../bench/README.md)
 can run `--ops inflate adler32 crc32` and the supplemental
-`--ops inflate-init inflate-dict inflate-sync` against the staged library.
+`--ops inflate-init inflate-dict inflate-sync inflate-back` against the staged library.
 
 The differential inflate client replays pinned C streams, input mutations,
 truncations, random bytes and public test vectors from infcover.c. It also
@@ -48,6 +48,15 @@ integers (window bits, input length, input chunk, output capacity, flush,
 allocation to fail and validation flag) followed by the input bytes.
 Compare `inflate.reference` and `inflate.rust` as binary files since
 they include the actual output interleaved with each call's trace.
+The back client reuses the raw cases, varying the callback window, read
+sizes, initial input and failing writes. It records the public stream
+cursors at every callback. The sync client checks restart after a damaged
+block and every split of the full-flush marker.
+
+The infcover test that changes a private C mode during a callback has
+no valid Rust equivalent. The decoder stores a typed mode and lends it
+exclusively during the call. The public tests exercise an uninitialized
+stream, invalid initialization arguments and failed callbacks instead.
 
 Release builds use no_std with abort-on-panic to avoid loading Rust's
 backtrace machinery. The abort call in ffi/src/lib.rs is a last resort

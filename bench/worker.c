@@ -44,6 +44,9 @@ DECLARE(inflate);
 DECLARE(inflateEnd);
 DECLARE(inflateReset);
 DECLARE(inflateSync);
+DECLARE(inflateBackInit_);
+DECLARE(inflateBack);
+DECLARE(inflateBackEnd);
 DECLARE(inflateSetDictionary);
 DECLARE(inflateGetDictionary);
 DECLARE(inflateCopy);
@@ -140,13 +143,47 @@ static size_t dictionary(void) {
     return len;
 }
 
+static unsigned pull(void *opaque, z_const unsigned char **buf) {
+    size_t *at = opaque;
+    size_t left = input_len - *at;
+    unsigned n = left > CHUNK ? CHUNK : left;
+    *buf = input + *at;
+    *at += n;
+    return n;
+}
+
+static int push(void *opaque, unsigned char *buf, unsigned n) {
+    size_t *at = opaque;
+    CHECK(n <= capacity - *at);
+    memcpy(output + *at, buf, n);
+    *at += n;
+    return 0;
+}
+
+static size_t callback_stream(void) {
+    unsigned char window[CHUNK];
+    z_stream s = {0};
+    if (tracking) {
+        s.zalloc = track_alloc;
+        s.zfree = track_free;
+    }
+    size_t in = 0, out = 0;
+    CHECK(fn_inflateBackInit_(&s, 15, window, ZLIB_VERSION, sizeof(s)) == Z_OK);
+    CHECK(fn_inflateBack(&s, pull, &in, push, &out) == Z_STREAM_END);
+    CHECK(in == input_len && !s.avail_in);
+    CHECK(fn_inflateBackEnd(&s) == Z_OK);
+    return out;
+}
+
+static int raw;
+
 static size_t stream(void) {
     z_stream s = {0};
     if (tracking) {
         s.zalloc = track_alloc;
         s.zfree = track_free;
     }
-    int rc = writing ? fn_deflateInit2_(&s, level, Z_DEFLATED, 15, 8, Z_DEFAULT_STRATEGY,
+    int rc = writing ? fn_deflateInit2_(&s, level, Z_DEFLATED, raw ? -15 : 15, 8, Z_DEFAULT_STRATEGY,
                                         ZLIB_VERSION, sizeof(s))
                      : fn_inflateInit2_(&s, 15, ZLIB_VERSION, sizeof(s));
     CHECK(rc == Z_OK);
@@ -291,9 +328,16 @@ int main(int argc, char **argv) {
         LOAD(inflateCopy);
         LOAD(inflateGetDictionary);
         LOAD(inflateEnd);
-    } else if (!strcmp(op, "deflate") || !strcmp(op, "inflate")) {
+    } else if (!strcmp(op, "inflate-back")) {
+        operation = callback_stream;
+        LOAD(inflateBackInit_);
+        LOAD(inflateBack);
+        LOAD(inflateBackEnd);
+    } else if (!strcmp(op, "deflate") || !strcmp(op, "inflate") ||
+               !strcmp(op, "deflate-raw")) {
         operation = stream;
-        writing = !strcmp(op, "deflate");
+        raw = !strcmp(op, "deflate-raw");
+        writing = raw || !strcmp(op, "deflate");
         if (writing) {
             LOAD(deflateInit2_);
             LOAD(deflate);
@@ -336,7 +380,7 @@ int main(int argc, char **argv) {
         fflush(stdout);
     }
     long rss = peak_kib();
-    if (operation == stream || operation == lifecycle ||
+    if (operation == stream || operation == callback_stream || operation == lifecycle ||
         operation == dictionary || operation == synchronize) {
         tracking = 1;
         batch(1, &elapsed);

@@ -81,6 +81,7 @@ def cases(worker, ref, files, ops, scratch):
     for path in files:
         for encode, decode, levels in [
             ("deflate", "inflate", (0, 1, 6, 9)),
+            ("deflate-raw", "inflate-back", (0, 1, 6, 9)),
             ("gzwrite", "gzread", (6,)),
             ("adler32", None, (0,)),
             ("crc32", None, (0,)),
@@ -153,7 +154,14 @@ def measure(worker, libs, args, count, settings):
         allocator_peak_bytes=(
             allocated
             if args[0]
-            in ("deflate", "inflate", "inflate-init", "inflate-dict", "inflate-sync")
+            in (
+                "deflate",
+                "inflate",
+                "inflate-init",
+                "inflate-dict",
+                "inflate-sync",
+                "inflate-back",
+            )
             else None
         ),
         runtime=medians[1] / medians[0],
@@ -227,7 +235,7 @@ def main():
     parser.add_argument(
         "--ops",
         nargs="+",
-        choices=(*OPS, "inflate-init", "inflate-dict", "inflate-sync"),
+        choices=(*OPS, "inflate-init", "inflate-dict", "inflate-sync", "inflate-back"),
         default=list(OPS),
     )
     parser.add_argument(
@@ -275,6 +283,8 @@ def main():
                 batch = 320_000
             elif args[0] == "inflate-dict":
                 batch = 6000
+            elif args[0] == "inflate-back":
+                batch = settings["batches"][name.replace("/inflate-back/", "/inflate/")]
             elif args[0] == "inflate-sync":
                 batch = math.ceil(8388608 / args[2].stat().st_size)
             else:

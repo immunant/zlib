@@ -2,6 +2,7 @@
 
 import os
 import io
+from functools import cache
 import random
 import re
 import struct
@@ -39,6 +40,9 @@ IMPLEMENTED = {
     "inflateMark",
     "inflateSyncPoint",
     "inflateSync",
+    "inflateBackInit_",
+    "inflateBack",
+    "inflateBackEnd",
     "inflateCodesUsed",
     "inflateGetHeader",
     "inflateSetDictionary",
@@ -108,6 +112,7 @@ def compile_client(name):
     return client
 
 
+@cache
 def inflate_cases():
     env = dict(
         os.environ, LD_LIBRARY_PATH=str(REF), TEST_LIBRARY=str(REF / "libz.so.1")
@@ -137,6 +142,11 @@ def inflate_cases():
             add(bits, data, chunk=2 if bits == 15 else 10)
         for chunk, room in [(1, 257), (3, 7), (6, 258), (137, 510), (65536, 65536)]:
             add(bits, data, chunk, room)
+        if bits < 0:
+            # In particular, a six-byte pull midway through a length code
+            # must finish it before publishing any new fast-path cursors.
+            for step in range(4, 12):
+                add(bits, data, step, 258)
         for flush in (1, 2, 3, 4, 5, 6):
             add(bits, data, 131, 259, flush)
         for fail in (1, 2):
@@ -169,7 +179,7 @@ def inflate_cases():
         add(int(bits), data, 1, 17)
         if kind == "inf":
             add(int(bits), data, int(step) or 65536, int(room) or 65536)
-    for _ in range(1024):
+    for _ in range(4096):
         add(rng.choice([-15, -8, 15, 47]), rng.randbytes(rng.randrange(1, 80)))
     (TEST / "inflate.cases").write_bytes(cases)
     print(f"inflate: {count} fixtures")
@@ -178,7 +188,7 @@ def inflate_cases():
 
 def replay(name, candidate=OUT):
     client = compile_client(name)
-    cases = inflate_cases() if name == "inflate" else None
+    cases = inflate_cases() if name in ("inflate", "back") else None
     logs = []
     for variant, directory in (("reference", REF), ("rust", candidate)):
         env = dict(
@@ -198,7 +208,7 @@ def replay(name, candidate=OUT):
         print(f"{name}: {len(logs[0].read_bytes().splitlines())} identical trace lines")
 
 
-CLIENTS = ("checksums", "lifecycle", "inflate", "sync")
+CLIENTS = ("checksums", "lifecycle", "inflate", "sync", "back")
 
 
 if __name__ == "__main__":

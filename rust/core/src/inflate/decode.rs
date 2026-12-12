@@ -31,6 +31,8 @@ pub struct Progress {
     pub written: usize,
     pub message: Option<&'static CStr>,
     pub adler: Option<u32>,
+    // inflateBack exposes the last inflate_fast cursors to callbacks.
+    pub fast_exit: Option<(usize, usize)>,
 }
 
 fn write(dst: &mut [MaybeUninit<u8>], src: &[u8]) {
@@ -42,15 +44,34 @@ fn write(dst: &mut [MaybeUninit<u8>], src: &[u8]) {
 // All source bytes are either in the initialized window or the prefix of
 // output produced by this call. A match can repeat its own prefix.
 #[inline]
-fn copy_match(
+fn copy_match<const BACK: bool>(
+    state: &Inflate,
     out: &mut [MaybeUninit<u8>],
     mut pos: usize,
-    distance: usize,
+    mut distance: usize,
     mut len: usize,
     window: &[u8],
-    next: usize,
 ) -> bool {
-    if distance > pos {
+    let next = state.wnext as usize;
+    if BACK && distance > pos {
+        // The callback buffer is also the window. Its suffix is valid only
+        // after the first full buffer has been delivered. Never borrow it
+        // separately from output. A distance larger than the window is
+        // possible in the reference fast path for a small caller window.
+        if distance - pos > state.whave as usize {
+            return false;
+        }
+        if distance > out.len() {
+            distance -= out.len();
+        } else {
+            let back = distance - pos;
+            let start = out.len() - back;
+            let n = len.min(back);
+            out.copy_within(start..start + n, pos);
+            pos += n;
+            len -= n;
+        }
+    } else if distance > pos {
         let mut back = distance - pos;
         if back > window.len() {
             return false;
@@ -367,7 +388,7 @@ impl Inflate {
     /// Decode until the next requested boundary, shortage, error or trailer.
     /// Only output[..written] is initialized. The caller updates checksums
     /// after the window allocation succeeds, except at a complete trailer.
-    pub fn decode(
+    pub fn decode<const BACK: bool>(
         &mut self,
         input: &[u8],
         output: &mut [MaybeUninit<u8>],
@@ -376,6 +397,9 @@ impl Inflate {
         mut p: Progress,
     ) -> Progress {
         use Mode::*;
+        // A pull in the middle of a length code resumes that code before
+        // rechecking the fast-path threshold, as in infback.c's PULLBYTE.
+        let mut resume_code = BACK && self.mode == Len;
         loop {
             macro_rules! need {
                 ($bits:expr) => {
@@ -551,11 +575,15 @@ impl Inflate {
                 }
                 LenStart => self.mode = Len,
                 Len => {
-                    if input.len() - p.read >= 6 && output.len() - p.written >= 258 && self.bits < 8
+                    if !resume_code
+                        && input.len() - p.read >= 6
+                        && output.len() - p.written >= 258
+                        && self.bits < 8
                     {
-                        self.fast(input, output, window, &mut p);
+                        self.fast::<BACK>(input, output, window, &mut p);
                         continue;
                     }
+                    resume_code = false;
                     self.back = 0;
                     let Some(code) = self.peek(input, &mut p.read, 0, self.lenbits) else {
                         break;
@@ -600,6 +628,9 @@ impl Inflate {
                     need!(self.extra);
                     self.offset += self.take(self.extra);
                     self.back += self.extra as i32;
+                    if BACK && self.offset as usize > p.written.max(self.whave as usize) {
+                        bad!(c"invalid distance too far back");
+                    }
                     self.mode = Match;
                 }
                 Match => {
@@ -607,14 +638,8 @@ impl Inflate {
                     if n == 0 {
                         break;
                     }
-                    if !copy_match(
-                        output,
-                        p.written,
-                        self.offset as usize,
-                        n,
-                        window,
-                        self.wnext as usize,
-                    ) {
+                    if !copy_match::<BACK>(self, output, p.written, self.offset as usize, n, window)
+                    {
                         bad!(c"invalid distance too far back");
                     }
                     p.written += n;
@@ -662,7 +687,8 @@ fn lookup(tree: &[Code], mask: usize, hold: &mut u64, consumed: &mut u32) -> Cod
 impl Inflate {
     // A full literal or match takes at most 15 + 5 + 15 + 13 bits and
     // writes at most 258 bytes. Only advance past bytes actually consumed.
-    fn fast(
+    #[inline(never)]
+    fn fast<const BACK: bool>(
         &mut self,
         input: &[u8],
         output: &mut [MaybeUninit<u8>],
@@ -679,15 +705,25 @@ impl Inflate {
         #[allow(clippy::unnecessary_cast)] // c_ulong can also be 32 bits.
         let mut hold = self.hold as u64;
         let mut mode = Mode::Len;
-        while output.len() - pos >= 258 && input.len() - at >= 6 {
-            let word = if let Some(word) = input[at..].first_chunk::<8>() {
-                u64::from_le_bytes(*word)
-            } else {
-                let mut bytes = [0; 8];
-                bytes[..6].copy_from_slice(&input[at..at + 6]);
-                u64::from_le_bytes(bytes)
-            };
-            hold |= word << bits;
+        while output.len() - pos >= 258 {
+            if bits < 48 {
+                if let Some(word) = input[at..].first_chunk::<8>() {
+                    // Leave the partial high byte to be read again. Its
+                    // already loaded low bits are identical on the refill.
+                    hold |= u64::from_le_bytes(*word) << bits;
+                    at += ((63 - bits) >> 3) as usize;
+                    bits |= 56;
+                } else {
+                    if input.len() - at + (bits as usize >> 3) < 6 {
+                        break;
+                    }
+                    while bits < 48 {
+                        hold |= (input[at] as u64) << bits;
+                        at += 1;
+                        bits += 8;
+                    }
+                }
+            }
             let mut consumed = 0;
             let code = lookup(lens, lmask, &mut hold, &mut consumed);
             if code.op == 0 {
@@ -707,7 +743,26 @@ impl Inflate {
                     let offset = dist.val as usize + (hold as usize & ((1 << extra) - 1));
                     hold >>= extra;
                     consumed += extra as u32;
-                    if !copy_match(output, pos, offset, len, window, self.wnext as usize) {
+                    if offset >= len && offset <= pos {
+                        let from = pos - offset;
+                        // Most matches are short and non-overlapping. Cover
+                        // each end with a fixed-width copy without touching
+                        // any bytes past the exact match.
+                        macro_rules! pair {
+                            ($n:expr) => {{
+                                output.copy_within(from..from + $n, pos);
+                                output.copy_within(from + len - $n..from + len, pos + len - $n);
+                            }};
+                        }
+                        match len {
+                            3 => pair!(2),
+                            4..=7 => pair!(4),
+                            8..=15 => pair!(8),
+                            16..=32 => pair!(16),
+                            _ => output.copy_within(from..from + len, pos),
+                        }
+                        pos += len;
+                    } else if !copy_match::<BACK>(self, output, pos, offset, len, window) {
                         p.message = Some(c"invalid distance too far back");
                         mode = Mode::Bad;
                     } else {
@@ -720,12 +775,16 @@ impl Inflate {
                 p.message = Some(c"invalid literal/length code");
                 mode = Mode::Bad;
             }
-            at += ((consumed + 7 - bits) >> 3) as usize;
-            bits = bits.wrapping_sub(consumed) & 7;
-            hold &= (1 << bits) - 1;
+            bits -= consumed;
             if mode != Mode::Len {
                 break;
             }
+        }
+        at -= (bits >> 3) as usize;
+        bits &= 7;
+        hold &= (1 << bits) - 1;
+        if BACK {
+            p.fast_exit = Some((at, pos));
         }
         p.read = at;
         p.written = pos;

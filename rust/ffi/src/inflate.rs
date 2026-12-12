@@ -517,7 +517,7 @@ unsafe extern "C" fn inflate(s: *mut Stream, flush: c_int) -> c_int {
             )
         };
         p.read = 0;
-        p = d.decode(input, output, window, flush, p);
+        p = d.decode::<false>(input, output, window, flush, p);
         p.read += start;
         if capacity == m
             || p.read == start
@@ -658,3 +658,5 @@ unsafe extern "C" fn inflateSync(s: *mut Stream) -> c_int {
     }
     OK
 }
+
+mod back;

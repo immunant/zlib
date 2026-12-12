@@ -88,3 +88,10 @@ each corpus file and scans 32 KiB chunks until the first marker. Compare
 the consumed byte count at recovery. The batch count is 8 MiB divided
 by the original file length, rounded up. Files with embedded markers
 can finish earlier.
+
+Use `--ops inflate-back` for the raw callback decoder. The pinned C
+compressor prepares separate raw streams at levels 0, 1, 6 and 9. The
+worker provides 32 KiB input chunks and a caller-owned 32 KiB window,
+collects every output callback and compares the result with the corpus
+file. Each workload reuses the batch count of the corresponding inflate
+case. The caller's window contributes to RSS but is outside zalloc.
