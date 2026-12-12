@@ -2,32 +2,37 @@
 
 C reference `ahomescu/agent_prompt_v1` pinned at
 `8a9077c7d85fc1cecea70f857829a66f3111c57f` (1.3.2.1-motley).
-Test on Linux x86-64 only. Other targets require portability review and
-remain unverified.
+Follow [prompt](prompt.md). Test on Linux x86-64 only. Other targets
+require portability review and remain unverified.
 
-Built the isolated C reference. Static, shared, 64-bit and infcover tests
-passed ([log](../build/reference/current/build.log)). Five [benchmark
-harness](../bench/README.md) tests passed. The [baseline](../bench/baseline/)
-and [repeat](../build/bench-2s0xw3aw/summary.json) covered 132 workloads
-each. Latest C vs C runtime was 0.99893× (95% CI 0.99878–0.99906×) and
-worst peak RSS 1.02862×. Use 32 pairs to balance the observed run-order
-effect. Both controls met the noise requirement.
-
-[Matrix](../zlib-cross-matrix/README.md) checks loaded libraries and
-compressed bytes and supports incomplete codecs. Four harness regression
-tests passed. C-only controls passed the [20-config](../build/matrix/commit.log)
-and [200-config](../build/matrix/milestone.log) tiers, including 2,200 byte
-comparisons and 26,400 decompressions in the latter.
+The [benchmark harness](../bench/README.md) uses 32 paired measurements
+to balance the observed run-order effect. Two C-only controls met the noise
+target ([baseline](../bench/baseline/), [repeat](../build/bench-2s0xw3aw/summary.json)).
+The [matrix](../zlib-cross-matrix/README.md) checks actual library identity
+and compressed bytes and supports partial codecs.
 
 The [Rust workspace](../rust/README.md) stages a partial Linux shared
-library. ABI checks passed for 7 of 93 function exports (version, flags,
-errors and Adler-32). Three unit tests, Clippy and 10,266 differential
-trace lines passed, including a regression for 33-bit combine results
-with noncanonical inputs. [Adler-32](../build/bench-uedi2vi5/summary.json)
-took 0.26158× runtime and at most 1.01608× peak RSS across 11 inputs.
-The 20-config matrix remains a C-only control.
+library. Version, flags, errors, Adler-32 and CRC-32 are complete. Rust
+uses five interleaved 32-bit CRC words for performance. Preserve the
+33-bit Adler combination result for noncanonical seeds on LP64.
 
-Next implement CRC-32 and run the checksum milestone. Both codecs,
-one-shot APIs, gzip, stream state and allocator behavior remain pending.
-Full ABI, coverage, fuzzing and performance results await those APIs.
+Checksum milestone passed.
+* Six Rust tests and Clippy passed. 15/93 function exports verified against
+  the ABI and exercised by an unchanged reference-linked client. All
+  24,874 trace lines matched, including 4,096 deterministic fuzz cases.
+* [Coverage](../build/coverage/tmpvfe23ijb/lines.txt) reached 154/154 core
+  lines, 36/36 core branches and all five unsafe blocks. FFI misses are
+  unused size encodings and an input larger than isize::MAX.
+* [Benchmarks](../build/bench-11ui8rha/summary.json) covered 22 workloads.
+  Runtime was 0.49748× (Adler 0.26057×, CRC 0.94978×), peak RSS at most
+  1.02551×. These are partial results.
+* [Original C tests](../build/matrix/c-tests.log) including infcover passed.
+  [20](../build/matrix/checksums-commit.log) and
+  [200](../build/matrix/checksums-milestone.log) configuration controls
+  passed with 60 and 2,200 byte comparisons, respectively. Both were C-only.
+
+Next implement the stream ABI and inflate initialization, reset and end
+with exact allocator behavior. Inflate decoding, deflate, one-shot APIs,
+gzip, allocation-failure and malformed-stream comparisons, full coverage,
+performance and final acceptance are pending until the APIs exist.
 No known blockers.

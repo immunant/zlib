@@ -25,3 +25,14 @@ of the pinned C library. It compiles a client once with the reference
 headers and library and runs that binary against both builds. The client
 checks the actual library behind each function pointer and logs results
 under `build/rust-tests/`. Keep these traces identical for every API.
+
+For measured line and branch coverage, run `python3 rust/coverage.py`
+after staging. This Linux tool uses the installed nightly-2025-11-19
+toolchain and llvm-profdata-21 / llvm-cov-21. It combines C client calls
+against a separately instrumented library with Rust unit tests. Production
+coverage excludes test source files. Inspect the reported directory's
+`lines.txt` for each unsafe block and `coverage.json` for exact counts.
+
+Until a codec is available use `make -C zlib-cross-matrix commit MODE=c-only`
+for the matrix control. Run the [benchmark](../bench/README.md) with
+`--ops adler32 crc32` to compare all currently implemented workloads.

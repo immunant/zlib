@@ -21,11 +21,19 @@ static uint64_t random_bits(void) {
 static void sample(uLong seed, const Bytef *buf, unsigned n) {
     printf("adler %lx %u %lx %lx\n", seed, n, adler32(seed, buf, n),
            adler32_z(seed, buf, n));
+    printf("crc %lx %u %lx %lx\n", seed, n, crc32(seed, buf, n),
+           crc32_z(seed, buf, n));
 }
 
 static void combine(uLong first, uLong second, int64_t n) {
     printf("adler combine %lx %lx %lld %lx %lx\n", first, second, (long long)n,
            adler32_combine(first, second, n), adler32_combine64(first, second, n));
+    uLong op = crc32_combine_gen64(n);
+    printf("crc combine %lx %lx %lld %lx %lx %lx %lx %lx %lx\n",
+           first, second, (long long)n, crc32_combine(first, second, n),
+           crc32_combine64(first, second, n), crc32_combine_gen(n), op,
+           crc32_combine_op(first, second, op),
+           crc32_combine_op(first, second, (uint32_t)first));
 }
 
 int main(void) {
@@ -36,6 +44,19 @@ int main(void) {
     VERIFY_LOADED(adler32_z);
     VERIFY_LOADED(adler32_combine);
     VERIFY_LOADED(adler32_combine64);
+    VERIFY_LOADED(crc32);
+    VERIFY_LOADED(crc32_z);
+    VERIFY_LOADED(crc32_combine);
+    VERIFY_LOADED(crc32_combine64);
+    VERIFY_LOADED(crc32_combine_gen);
+    VERIFY_LOADED(crc32_combine_gen64);
+    VERIFY_LOADED(crc32_combine_op);
+    VERIFY_LOADED(get_crc_table);
+    const z_crc_t *table = get_crc_table();
+    if (table != get_crc_table())
+        return 1;
+    for (unsigned i = 0; i < 256; i++)
+        printf("crc table %u %lx\n", i, (uLong)table[i]);
     printf("version %s flags %lx\n", zlibVersion(), zlibCompileFlags());
     for (int error = Z_VERSION_ERROR; error <= Z_NEED_DICT; error++)
         printf("error %d %s\n", error, zError(error));
@@ -58,11 +79,19 @@ int main(void) {
         for (unsigned n = 5540; n <= 5564; n++)
             sample(seeds[i], data, n);
     }
+    // Deterministic differential fuzzing. Exercise chained calls at
+    // arbitrary split points, lengths, alignments and initial sums.
     for (unsigned i = 0; i < 4096; i++) {
         uLong first = random_bits();
         uLong second = random_bits();
         unsigned n = random_bits() % 65537;
-        sample(first, data + (i & 15), n);
+        const Bytef *input = data + (i & 15);
+        sample(first, input, n);
+        unsigned cut = random_bits() % (n + 1);
+        uLong a = adler32(first, input, cut);
+        uLong c = crc32(first, input, cut);
+        printf("split %u %lx %lx %lx %lx\n", cut, a, c,
+               adler32_z(a, input + cut, n - cut), crc32_z(c, input + cut, n - cut));
         combine(first, second, (int64_t)random_bits());
     }
     return ferror(stdout) ? 1 : 0;

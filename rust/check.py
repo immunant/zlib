@@ -15,6 +15,14 @@ IMPLEMENTED = {
     "adler32_z",
     "adler32_combine",
     "adler32_combine64",
+    "get_crc_table",
+    "crc32",
+    "crc32_z",
+    "crc32_combine",
+    "crc32_combine64",
+    "crc32_combine_gen",
+    "crc32_combine_gen64",
+    "crc32_combine_op",
 }
 
 
@@ -52,7 +60,7 @@ def abi():
     print(f"Matched SONAME and symbol versions for {len(functions)}/{total} functions")
 
 
-def replay(name):
+def replay(name, candidate=OUT):
     client = TEST / name
     subprocess.run(
         [
@@ -76,7 +84,7 @@ def replay(name):
         check=True,
     )
     logs = []
-    for variant, directory in (("reference", REF), ("rust", OUT)):
+    for variant, directory in (("reference", REF), ("rust", candidate)):
         env = dict(
             os.environ,
             LD_LIBRARY_PATH=str(directory),
