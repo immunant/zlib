@@ -23,6 +23,19 @@ IMPLEMENTED = {
     "crc32_combine_gen",
     "crc32_combine_gen64",
     "crc32_combine_op",
+    "inflateInit_",
+    "inflateInit2_",
+    "inflateReset",
+    "inflateResetKeep",
+    "inflateReset2",
+    "inflateEnd",
+    "inflateValidate",
+    "inflateUndermine",
+    "inflatePrime",
+    "inflateMark",
+    "inflateSyncPoint",
+    "inflateCodesUsed",
+    "inflateGetHeader",
 }
 
 
@@ -97,7 +110,11 @@ def replay(name, candidate=OUT):
     print(f"{name}: {len(logs[0].read_bytes().splitlines())} identical trace lines")
 
 
+CLIENTS = ("checksums", "lifecycle")
+
+
 if __name__ == "__main__":
     TEST.mkdir(parents=True, exist_ok=True)
     abi()
-    replay("checksums")
+    for client in CLIENTS:
+        replay(client)

@@ -42,6 +42,7 @@ DECLARE(deflateEnd);
 DECLARE(inflateInit2_);
 DECLARE(inflate);
 DECLARE(inflateEnd);
+DECLARE(inflateReset);
 DECLARE(gzdopen);
 DECLARE(gzbuffer);
 DECLARE(gzread);
@@ -84,6 +85,19 @@ static int level, writing, tracking;
 static int fd = -1;
 static __typeof__(&adler32) checksum;
 static size_t (*operation)(void);
+
+static size_t lifecycle(void) {
+    z_stream s = {0};
+    if (tracking) {
+        s.zalloc = track_alloc;
+        s.zfree = track_free;
+    }
+    CHECK(fn_inflateInit2_(&s, level, ZLIB_VERSION, sizeof(s)) == Z_OK);
+    CHECK(fn_inflateReset(&s) == Z_OK);
+    CHECK(fn_inflateEnd(&s) == Z_OK && !s.state);
+    memcpy(output, &s.adler, sizeof(s.adler));
+    return sizeof(s.adler);
+}
 
 static size_t stream(void) {
     z_stream s = {0};
@@ -208,13 +222,19 @@ int main(int argc, char **argv) {
     CHECK(library);
     const char *op = argv[2];
     level = atoi(argv[3]);
-    input = read_file(argv[4], &input_len);
+    if (strcmp(op, "inflate-init"))
+        input = read_file(argv[4], &input_len);
     if (argc == 6)
         expected = read_file(argv[5], &expected_len);
     capacity = input_len + expected_len + 2 * CHUNK;
     output = malloc(capacity);
     CHECK(output);
-    if (!strcmp(op, "deflate") || !strcmp(op, "inflate")) {
+    if (!strcmp(op, "inflate-init")) {
+        operation = lifecycle;
+        LOAD(inflateInit2_);
+        LOAD(inflateReset);
+        LOAD(inflateEnd);
+    } else if (!strcmp(op, "deflate") || !strcmp(op, "inflate")) {
         operation = stream;
         writing = !strcmp(op, "deflate");
         if (writing) {
@@ -259,7 +279,7 @@ int main(int argc, char **argv) {
         fflush(stdout);
     }
     long rss = peak_kib();
-    if (operation == stream) {
+    if (operation == stream || operation == lifecycle) {
         tracking = 1;
         batch(1, &elapsed);
         CHECK(!live);

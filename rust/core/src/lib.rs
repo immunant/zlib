@@ -4,3 +4,4 @@
 
 pub mod adler;
 pub mod crc;
+pub mod inflate;

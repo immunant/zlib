@@ -169,3 +169,9 @@ pub extern "C" fn crc32_combine(first: c_ulong, second: c_ulong, len: Offset) ->
 pub extern "C" fn crc32_combine64(first: c_ulong, second: c_ulong, len: i64) -> c_ulong {
     crc::combine(first as u32, second as u32, crc::operator(len)).into()
 }
+
+mod inflate;
+mod stream;
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod tests;

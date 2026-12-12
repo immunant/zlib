@@ -31,8 +31,18 @@ Checksum milestone passed.
   [200](../build/matrix/checksums-milestone.log) configuration controls
   passed with 60 and 2,200 byte comparisons, respectively. Both were C-only.
 
-Next implement the stream ABI and inflate initialization, reset and end
-with exact allocator behavior. Inflate decoding, deflate, one-shot APIs,
-gzip, allocation-failure and malformed-stream comparisons, full coverage,
-performance and final acceptance are pending until the APIs exist.
-No known blockers.
+Inflate lifecycle support brings the verified ABI to 28/93 exports.
+C assertions confirmed z_stream and gz_header size, alignment and field
+offsets. Seven Rust tests, Clippy, six benchmark tests, original C tests
+and the C-only 20-config control passed. All 1,901 lifecycle trace lines
+matched, including allocation failure and cleanup for invalid settings.
+[Init/reset/end](../build/bench-za1g_0yx/summary.json) measured 0.99078×
+runtime and at most 1.06206× peak RSS across 11 window settings.
+[Current coverage](../build/coverage/tmpqxmoe4k2/lines.txt) reached 202/204
+core lines and 48/48 core branches. The resize free in
+rust/ffi/src/inflate.rs (configure) cannot run until a window exists.
+
+Next add inflate dictionary, history and copy support. Test each allocation
+failure and cover window release on resize. Inflate decoding, deflate,
+one-shot APIs, gzip, malformed-stream comparisons, full coverage, performance
+and final acceptance remain pending. No known blockers.

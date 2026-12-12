@@ -43,7 +43,8 @@ def collect():
     )
     os.environ["LLVM_PROFILE_FILE"] = raw
     check.TEST.mkdir(parents=True, exist_ok=True)
-    check.replay("checksums", folder)
+    for client in check.CLIENTS:
+        check.replay(client, folder)
     # Test-only modules are kept in separate files, outside production counts.
     tests = subprocess.check_output(
         [

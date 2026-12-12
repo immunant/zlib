@@ -61,3 +61,10 @@ Each run prints its directory under `build/`. Keep `metadata.json`,
 `raw.jsonl` and `summary.json` together. Arrays in the raw data give
 the reference first, then the comparison worker. Elapsed times are batch
 nanoseconds. Divide by the batch count for per-operation times.
+
+The supplemental `--ops inflate-init` benchmark measures a complete
+inflateInit2, inflateReset, inflateEnd sequence without consuming input.
+Use 320,000 sequences per batch for each window setting from 8 through
+15, plus -15, 31 and 47. Run it separately from the 132 corpus workloads
+so the baseline keeps the same weighting. It uses the same paired timing,
+RSS and allocation checks as the streaming benchmarks.

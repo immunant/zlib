@@ -73,6 +73,11 @@ def reference():
 
 
 def cases(worker, ref, files, ops, scratch):
+    if "inflate-init" in ops:
+        for bits in (*range(8, 16), -15, 31, 47):
+            args = ["inflate-init", str(bits), "-", scratch / f"inflate-init.{bits}"]
+            subprocess.run([worker, ref, *args, "prepare"], check=True)
+            yield f"inflate-init/{bits}", args
     for path in files:
         for encode, decode, levels in [
             ("deflate", "inflate", (0, 1, 6, 9)),
@@ -143,10 +148,12 @@ def measure(worker, libs, args, count, settings):
         elapsed_ns=times,
         medians_ns=medians,
         rss_kib=rss,
-        allocator_peak_bytes=allocated if args[0] in ("deflate", "inflate") else None,
+        allocator_peak_bytes=(
+            allocated if args[0] in ("deflate", "inflate", "inflate-init") else None
+        ),
         runtime=medians[1] / medians[0],
         memory=rss[1] / rss[0],
-        input=digest(args[2]),
+        input=digest(args[2]) if args[2] != "-" else None,
         expected=digest(args[3]),
     )
 
@@ -212,7 +219,9 @@ def metadata(libs, files, settings, ops, info):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", type=Path)
-    parser.add_argument("--ops", nargs="+", choices=OPS, default=list(OPS))
+    parser.add_argument(
+        "--ops", nargs="+", choices=(*OPS, "inflate-init"), default=list(OPS)
+    )
     parser.add_argument(
         "--calibrate", action="store_true", help="derive new C-only batch settings"
     )
@@ -254,7 +263,8 @@ def main():
                 settings["batches"][name] = calibrate(
                     [worker, ref, *args], settings["target_ns"]
                 )
-            result = measure(worker, libs, args, settings["batches"][name], settings)
+            batch = 320_000 if args[0] == "inflate-init" else settings["batches"][name]
+            result = measure(worker, libs, args, batch, settings)
             print(json.dumps(dict(name=name, **result)), file=raw, flush=True)
             results[name] = result
             print(
@@ -268,7 +278,7 @@ def main():
     dump(folder / "metadata.json", meta)
     summary = summarize(results)
     summary["kind"] = "candidate" if opts.candidate else "C-only control"
-    summary["partial"] = len(results) != 132
+    summary["partial"] = not set(OPS).issubset(opts.ops)
     dump(folder / "summary.json", summary)
     print(json.dumps(summary, indent=2))
     if opts.candidate:

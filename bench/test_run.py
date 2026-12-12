@@ -107,3 +107,16 @@ class Harness(unittest.TestCase):
         times = [[100, 115] * 16, [115, 100] * 16]
         case = dict(elapsed_ns=times, runtime=1, memory=1)
         self.assertEqual(run.summarize({1: case})["ci95"], [1, 1])
+
+    def test_lifecycle(self):
+        cases = list(
+            run.cases(self.worker, self.library, [], ["inflate-init"], self.path)
+        )
+        self.assertEqual(len(cases), 11)
+        for name, args in cases:
+            with self.subTest(name=name):
+                record = run.measure(
+                    self.worker, [self.library] * 2, args, 1, dict(warmup=1, pairs=2)
+                )
+                self.assertIsNone(record["input"])
+                self.assertEqual(record["allocator_peak_bytes"], (7160, 7160))
