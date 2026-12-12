@@ -16,6 +16,7 @@ type Alloc = unsafe extern "C" fn(*mut c_void, c_uint, c_uint) -> *mut c_void;
 type Free = unsafe extern "C" fn(*mut c_void, *mut c_void);
 
 #[repr(C)]
+#[derive(Default)]
 pub struct Stream {
     pub next_in: *const u8,
     pub avail_in: c_uint,

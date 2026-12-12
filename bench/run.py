@@ -88,7 +88,8 @@ def cases(worker, ref, files, ops, scratch):
             ("inflate-dict", None, (0,)),
             ("inflate-sync", None, (0,)),
         ]:
-            if encode not in ops and decode not in ops:
+            one_shot = encode == "deflate" and "uncompress" in ops
+            if encode not in ops and decode not in ops and not one_shot:
                 continue
             for level in levels:
                 encoded = scratch / f"{path.name}.{encode}.{level}"
@@ -96,6 +97,13 @@ def cases(worker, ref, files, ops, scratch):
                 subprocess.run([worker, ref, *args, "prepare"], check=True)
                 if encode in ops:
                     yield f"{path.name}/{encode}/{level}", args
+                if one_shot:
+                    yield f"{path.name}/uncompress/{level}", [
+                        "uncompress",
+                        str(level),
+                        encoded,
+                        path,
+                    ]
                 if decode in ops:
                     yield f"{path.name}/{decode}/{level}", [
                         decode,
@@ -235,7 +243,14 @@ def main():
     parser.add_argument(
         "--ops",
         nargs="+",
-        choices=(*OPS, "inflate-init", "inflate-dict", "inflate-sync", "inflate-back"),
+        choices=(
+            *OPS,
+            "uncompress",
+            "inflate-init",
+            "inflate-dict",
+            "inflate-sync",
+            "inflate-back",
+        ),
         default=list(OPS),
     )
     parser.add_argument(
@@ -283,6 +298,10 @@ def main():
                 batch = 320_000
             elif args[0] == "inflate-dict":
                 batch = 6000
+            elif args[0] == "uncompress":
+                # Each complete cycle exercises all four entry points.
+                count = settings["batches"][name.replace("/uncompress/", "/inflate/")]
+                batch = 4 * math.ceil(count / 4)
             elif args[0] == "inflate-back":
                 batch = settings["batches"][name.replace("/inflate-back/", "/inflate/")]
             elif args[0] == "inflate-sync":

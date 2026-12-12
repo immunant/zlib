@@ -44,6 +44,10 @@ DECLARE(inflate);
 DECLARE(inflateEnd);
 DECLARE(inflateReset);
 DECLARE(inflateSync);
+DECLARE(uncompress);
+DECLARE(uncompress2);
+DECLARE(uncompress_z);
+DECLARE(uncompress2_z);
 DECLARE(inflateBackInit_);
 DECLARE(inflateBack);
 DECLARE(inflateBackEnd);
@@ -173,6 +177,26 @@ static size_t callback_stream(void) {
     CHECK(in == input_len && !s.avail_in);
     CHECK(fn_inflateBackEnd(&s) == Z_OK);
     return out;
+}
+
+static size_t one_shot(void) {
+    static unsigned variant;
+    uLong got = expected_len, used = input_len;
+    z_size_t got_z = expected_len, used_z = input_len;
+    switch (variant++ % 4) {
+    case 0:
+        CHECK(fn_uncompress(output, &got, input, used) == Z_OK);
+        return got;
+    case 1:
+        CHECK(fn_uncompress2(output, &got, input, &used) == Z_OK && used == input_len);
+        return got;
+    case 2:
+        CHECK(fn_uncompress_z(output, &got_z, input, used_z) == Z_OK);
+        return got_z;
+    default:
+        CHECK(fn_uncompress2_z(output, &got_z, input, &used_z) == Z_OK && used_z == input_len);
+        return got_z;
+    }
 }
 
 static int raw;
@@ -328,6 +352,12 @@ int main(int argc, char **argv) {
         LOAD(inflateCopy);
         LOAD(inflateGetDictionary);
         LOAD(inflateEnd);
+    } else if (!strcmp(op, "uncompress")) {
+        operation = one_shot;
+        LOAD(uncompress);
+        LOAD(uncompress2);
+        LOAD(uncompress_z);
+        LOAD(uncompress2_z);
     } else if (!strcmp(op, "inflate-back")) {
         operation = callback_stream;
         LOAD(inflateBackInit_);

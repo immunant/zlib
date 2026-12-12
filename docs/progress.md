@@ -19,17 +19,17 @@ The decoder uses fixed-size tables, borrowed storage and a 48-bit lookahead
 for complete matches. Release builds omit the Rust backtrace runtime for RSS.
 
 Inflate milestone results on Linux x86-64
-* Eleven Rust tests, Clippy, six benchmark tests and [original C tests](../build/back-c.log)
-  including infcover passed. The [ABI and differential checks](../build/back-check4.log)
-  verified 36/93 function exports, z_stream and gz_header layouts, 24,874
+* Eleven Rust tests, Clippy, seven benchmark tests and [original C tests](../build/uncompress-c.log)
+  including infcover passed. The [ABI and differential checks](../build/uncompress-check.log)
+  verified 40/93 function exports, z_stream and gz_header layouts, 24,874
   checksum and 2,647 lifecycle trace lines. All 5,017 inflate cases matched
   including partial input, invalid streams, in-place output, allocator failures,
   gzip headers and the data_type regression at an exact header boundary.
-* The [20-config](../build/matrix/back-commit.log) and
+* The [20-config](../build/matrix/uncompress-commit.log) and
   [200-config](../build/matrix/back-milestone.log) samples passed
   180 and 6,600 Rust decompressions. Only C can produce streams so compressed
   byte comparisons are pending.
-* [Coverage](../build/coverage/tmps8m01bvk/lines.txt) reached 986/1000 core
+* [Coverage](../build/coverage/tmpibe4vu77/lines.txt) reached 986/1000 core
   lines and 315/330 core branches. Only the panic handler's unsafe abort
   in ffi/src/lib.rs was unexecuted. No API path should panic.
 * [Callback decoding](../build/bench-02zm8b49/summary.json) across 44
@@ -43,7 +43,12 @@ Inflate milestone results on Linux x86-64
   refills and specializing short matches. All 1,934 sync trace lines
   matched C including retained bits and split markers in all wrappers.
 
-Next implement the four uncompress entry points and test unused input,
-truncation and short destinations. Deflate, compression helpers, gzip file
-I/O, full matrix, extended fuzzing, performance and final acceptance remain
-pending until the missing APIs are available. No known blockers.
+The four uncompress APIs matched 5,548,218 bytes of trace and output
+including truncation, unused input, null and short destinations, and
+capacities above UINT_MAX. [44 one-shot workloads](../build/bench-njrazh2v/summary.json)
+measured 0.60000× runtime and at most 0.98941× peak RSS.
+
+Next implement deflate state allocation, initialization, reset and bounds.
+Compression, gzip file I/O, full matrix, extended fuzzing, performance and
+final acceptance remain pending until the missing APIs are available.
+No known blockers.

@@ -660,3 +660,4 @@ unsafe extern "C" fn inflateSync(s: *mut Stream) -> c_int {
 }
 
 mod back;
+mod one_shot;

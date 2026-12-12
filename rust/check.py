@@ -48,6 +48,10 @@ IMPLEMENTED = {
     "inflateSetDictionary",
     "inflateGetDictionary",
     "inflateCopy",
+    "uncompress",
+    "uncompress2",
+    "uncompress_z",
+    "uncompress2_z",
     "inflate",
 }
 
@@ -188,7 +192,7 @@ def inflate_cases():
 
 def replay(name, candidate=OUT):
     client = compile_client(name)
-    cases = inflate_cases() if name in ("inflate", "back") else None
+    cases = inflate_cases() if name in ("inflate", "back", "uncompress") else None
     logs = []
     for variant, directory in (("reference", REF), ("rust", candidate)):
         env = dict(
@@ -208,7 +212,7 @@ def replay(name, candidate=OUT):
         print(f"{name}: {len(logs[0].read_bytes().splitlines())} identical trace lines")
 
 
-CLIENTS = ("checksums", "lifecycle", "inflate", "sync", "back")
+CLIENTS = ("checksums", "lifecycle", "inflate", "sync", "back", "uncompress")
 
 
 if __name__ == "__main__":

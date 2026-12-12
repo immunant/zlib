@@ -95,3 +95,9 @@ worker provides 32 KiB input chunks and a caller-owned 32 KiB window,
 collects every output callback and compares the result with the corpus
 file. Each workload reuses the batch count of the corresponding inflate
 case. The caller's window contributes to RSS but is outside zalloc.
+
+The supplemental `--ops uncompress` cycles through uncompress, uncompress2,
+uncompress_z and uncompress2_z with an exact-size destination. Use the same
+pinned zlib streams as inflate, rounding each batch up to a multiple of four
+to give every API the same weight. All four use internal allocation with
+no caller-supplied allocator.

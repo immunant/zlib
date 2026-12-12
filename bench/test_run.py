@@ -51,6 +51,32 @@ class Harness(unittest.TestCase):
                 count += 1
         self.assertEqual(count, 12)
 
+    def test_partial_decompression_workloads(self):
+        ops = [
+            "uncompress",
+            "inflate-back",
+            "inflate-sync",
+            "inflate-dict",
+            "inflate-init",
+        ]
+        cases = list(
+            run.cases(
+                self.worker, self.library, [run.CORPUS / "fields.c"], ops, self.path
+            )
+        )
+        self.assertEqual(len(cases), 21)
+        for name, args in cases:
+            with self.subTest(name=name):
+                record = run.measure(
+                    self.worker, [self.library] * 2, args, 4, dict(warmup=1, pairs=2)
+                )
+                if args[0] == "uncompress":
+                    self.assertIsNone(record["allocator_peak_bytes"])
+                else:
+                    a, b = record["allocator_peak_bytes"]
+                    self.assertEqual(a, b)
+                    self.assertGreater(a, 0)
+
     def test_bad_result_rejected(self):
         source = run.CORPUS / "fields.c"
         wrong = self.path / "wrong"
