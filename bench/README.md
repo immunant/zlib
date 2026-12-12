@@ -73,3 +73,12 @@ Use the supplemental `--ops inflate-dict` to exercise window management.
 Each batch runs 6,000 raw inflate initializations, installing a corpus file
 as the dictionary, copying the stream, extracting history from the copy
 and ending both streams. Compare the extracted bytes with C for each file.
+
+After `python3 rust/stage.py`, run `python3 -B bench/tables.py` for a
+private Huffman table comparison on Linux x86-64. Separate executables
+link the pinned inftrees.o and the staged build's Rust core respectively.
+The test bridge stays outside the shared library. Compare status, width
+and every used entry for 3,861 fixed, dynamic and malformed cases before
+timing 12 passes per batch with the usual paired settings. Each builder
+uses caller-provided storage. See the printed directory for input, output,
+metadata and result.json. This microbenchmark does not measure decoding.

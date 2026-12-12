@@ -34,19 +34,24 @@ Checksum milestone passed.
 Inflate lifecycle, dictionary and copy support bring the verified ABI
 to 31/93 exports. C assertions confirmed z_stream and gz_header layouts.
 All 2,647 lifecycle trace lines matched including ring wrap, stream copies,
-resize and allocation failures. Seven Rust tests, Clippy, six benchmark
-tests, [C tests](../build/dict-c.log) and the [C-only 20-config
-control](../build/matrix/dict-commit.log) passed.
+resize and allocation failures. Ten Rust tests, Clippy, six benchmark
+tests, [C tests](../build/tables-c.log) and the [C-only 20-config
+control](../build/matrix/tables-commit.log) passed.
 [Init/reset/end](../build/bench-za1g_0yx/summary.json) measured 0.99078×
 runtime and at most 1.06206× peak RSS across 11 window settings.
 [Dictionary and copy](../build/bench-5iz14jxp/summary.json) measured
 1.00138× runtime and at most 1.07548× peak RSS across 11 files after
 matching C copy order and skipping empty transfers.
-[Current coverage](../build/coverage/tmpxv34e7zx/lines.txt) reached
-223/225 core lines and 50/50 core branches. The unsafe Adler check in
+
+Fixed and dynamic Huffman tables matched C in 3,861 private test cases
+including malformed trees. Precomputing symbol operations brought the
+[builder](../build/tables-juw2ol5x/result.json) to 0.93801× runtime and
+1.04867× peak RSS. Run python3 -B bench/tables.py after staging.
+[Current coverage](../build/coverage/tmpd3o3fixe/lines.txt) reached
+362/364 core lines and 90/92 core branches. The unsafe Adler check in
 ffi/src/inflate.rs inflateSetDictionary needs a decoded dictionary ID.
 
-Next implement inflate Huffman tables, then stream decoding and wrapper
+Next implement streaming inflate using the tables and history, then wrapper
 validation. Deflate, one-shot APIs, gzip, malformed-stream comparisons,
 full coverage, performance and final acceptance remain pending because
 neither codec is available yet. No known blockers.
