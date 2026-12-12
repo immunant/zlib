@@ -4,7 +4,14 @@ use core::{
     ffi::{CStr, c_char, c_int, c_uint},
     ptr,
 };
-use zlib_core::gzip::{Access, Buffered, Options};
+use native::Native;
+use zlib_core::gzip::{
+    Options,
+    file::{File as Driver, *},
+};
+mod native;
+mod read;
+mod write;
 
 /// The first three fields of gzFile_s are accessed by the public gzgetc macro.
 #[derive(Default)]
@@ -15,49 +22,22 @@ pub(crate) struct Cursor {
     pub pos: i64,
 }
 
-impl Cursor {
-    // The public macro may advance next between calls. Import its current range.
-    fn take(&mut self, requested: u32) {
-        let mut range = Buffered {
-            available: self.have,
-            position: self.pos,
-        };
-        self.next = self.next.wrapping_add(range.take(requested) as usize);
-        self.have = range.available;
-        self.pos = range.position;
-    }
-}
-
-const READ: i32 = 7247;
-const WRITE: i32 = 31153;
-const COPY: i32 = 1;
-const BUF_ERROR: i32 = -5;
-const ERRNO: i32 = -1;
-
-// Preserve the gzFile_s prefix, including the fields used directly by
-// the gzgetc macro. Allocate the stream in place at its final address.
 #[repr(C)]
 struct File {
     x: Cursor,
-    mode: i32,
+    state: State,
+    data: Resources,
+    // Keep the original allocation size after packing the four logical flags.
+    _reserved: [u8; 8],
+}
+
+// Keep the embedded stream at its final address across macro accesses.
+#[repr(C)]
+struct Resources {
     fd: i32,
     path: *mut c_char,
-    size: u32,
-    want: u32,
     input: *mut u8,
     output: *mut u8,
-    direct: i32,
-    junk: i32,
-    how: i32,
-    again: i32,
-    start: i64,
-    eof: i32,
-    past: i32,
-    level: i32,
-    strategy: i32,
-    reset: i32,
-    skip: i64,
-    err: i32,
     msg: *mut c_char,
     stream: Stream,
 }
@@ -77,130 +57,55 @@ fn seek(fd: c_int, offset: i64, whence: c_int) -> i64 {
 }
 
 impl File {
-    fn clear(&mut self) {
-        if !self.msg.is_null() {
-            // SAFETY: Non-null messages are uniquely owned malloc strings.
-            unsafe {
-                libc::free(self.msg.cast());
-            }
-            self.msg = ptr::null_mut();
-        }
-        self.err = OK;
+    // SAFETY: caller is either unused or lent for the full range of the
+    // selected operation. The closure may only invoke that operation.
+    unsafe fn call<R>(
+        &mut self,
+        caller: *mut u8,
+        run: impl FnOnce(&mut Driver<'_, Native<'_>>) -> R,
+    ) -> R {
+        let s = &self.data.stream;
+        let cursor = Cursors {
+            pos: self.x.pos,
+            have: self.x.have,
+            next: self.x.next.addr().wrapping_sub(self.data.output.addr()),
+            input: s.next_in.addr().wrapping_sub(self.data.input.addr()),
+            output: s.next_out.addr().wrapping_sub(self.data.output.addr()),
+            available: zlib_core::one_shot::Available {
+                input: s.avail_in,
+                output: s.avail_out,
+            },
+        };
+        let mut file = Driver {
+            state: &mut self.state,
+            cursor,
+            io: Native {
+                data: &mut self.data,
+                caller,
+            },
+        };
+        let result = run(&mut file);
+        let c = file.cursor;
+        self.x.pos = c.pos;
+        self.x.have = c.have;
+        self.x.next = self.data.output.wrapping_add(c.next);
+        // Never retain caller storage. Reads reset the output range on
+        // each decode. Writes publish the compressed output offset.
+        let s = &mut self.data.stream;
+        s.next_in = self.data.input.wrapping_add(c.input);
+        s.next_out = self.data.output.wrapping_add(c.output);
+        s.avail_in = c.available.input;
+        s.avail_out = c.available.output;
+        result
     }
+}
 
-    fn error(&mut self, code: i32, text: &CStr) {
-        self.clear();
-        if code != BUF_ERROR && self.again == 0 {
-            self.x.have = 0;
-        }
-        self.err = code;
-        if code == MEM_ERROR {
-            return;
-        }
-        // SAFETY: The path remains valid throughout the handle lifetime.
-        // Both strings are terminated. Allocate room for the separator
-        // and one terminator, then copy into disjoint ranges.
-        unsafe {
-            let path = CStr::from_ptr(self.path).to_bytes();
-            let msg = text.to_bytes_with_nul();
-            let Some(size) = path
-                .len()
-                .checked_add(msg.len() + 2)
-                .filter(|&n| n <= isize::MAX as usize)
-            else {
-                self.err = MEM_ERROR;
-                return;
-            };
-            let p = libc::malloc(size).cast::<u8>();
-            if p.is_null() {
-                self.err = MEM_ERROR;
-                return;
-            }
-            ptr::copy_nonoverlapping(path.as_ptr(), p, path.len());
-            ptr::copy_nonoverlapping(b": ".as_ptr(), p.add(path.len()), 2);
-            ptr::copy_nonoverlapping(msg.as_ptr(), p.add(path.len() + 2), msg.len());
-            self.msg = p.cast();
-        }
-    }
-
-    fn restart(&mut self) {
-        self.x.have = 0;
-        self.x.pos = 0;
-        self.eof = 0;
-        self.past = 0;
-        self.how = 0;
-        self.junk = -1;
-        self.reset = 0;
-        self.again = 0;
-        self.skip = 0;
-        self.clear();
-        self.stream.avail_in = 0;
-    }
-
-    fn rewind(&mut self) -> i32 {
-        if self.mode != READ
-            || !matches!(self.err, OK | BUF_ERROR)
-            || seek(self.fd, self.start, libc::SEEK_SET) == -1
-        {
-            return -1;
-        }
-        self.restart();
-        0
-    }
-
-    fn tell(&self) -> i64 {
-        self.x
-            .pos
-            .wrapping_add(if self.past != 0 { 0 } else { self.skip })
-    }
-
-    fn seek(&mut self, mut offset: i64, whence: i32) -> i64 {
-        if !matches!(self.err, OK | BUF_ERROR) {
-            return -1;
-        }
-        match whence {
-            libc::SEEK_SET => offset = offset.wrapping_sub(self.x.pos),
-            libc::SEEK_CUR => {
-                if self.past == 0 {
-                    offset = offset.wrapping_add(self.skip);
-                }
-                self.skip = 0;
-            }
-            _ => return -1,
-        }
-        let target = self.x.pos.wrapping_add(offset);
-        if self.mode == READ && self.how == COPY && target >= 0 {
-            if seek(
-                self.fd,
-                offset.wrapping_sub(self.x.have.into()),
-                libc::SEEK_CUR,
-            ) == -1
-            {
-                return -1;
-            }
-            self.x.have = 0;
-            self.eof = 0;
-            self.past = 0;
-            self.skip = 0;
-            self.clear();
-            self.stream.avail_in = 0;
-            self.x.pos = target;
-            return target;
-        }
-        if offset < 0 {
-            if self.mode != READ || target < 0 || self.rewind() != 0 {
-                return -1;
-            }
-            offset = target;
-        }
-        if self.mode == READ {
-            let n = offset.min(self.x.have.into()) as u32;
-            self.x.take(n);
-            offset -= i64::from(n);
-        }
-        self.skip = offset;
-        target
-    }
+// SAFETY: Each CRT exposes the current thread's errno slot with this ABI.
+unsafe extern "C" {
+    #[cfg_attr(windows, link_name = "_errno")]
+    #[cfg_attr(target_vendor = "apple", link_name = "__error")]
+    #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
+    fn errno_slot() -> *mut c_int;
 }
 
 // SAFETY: The caller supplies a readable path and mode or null. For
@@ -224,15 +129,8 @@ unsafe fn open(path: *const c_char, fd: i32, mode: *const c_char, wide: bool) ->
         };
         p.write_bytes(0, 1);
         let f = &mut *p;
-        f.mode = if options.access == Access::Read {
-            READ
-        } else {
-            WRITE
-        };
-        f.level = options.level;
-        f.strategy = options.strategy;
-        f.direct = options.direct;
-        f.want = 8192;
+
+        f.state = State::new(&options);
         let len = if wide {
             #[cfg(windows)]
             {
@@ -249,31 +147,31 @@ unsafe fn open(path: *const c_char, fd: i32, mode: *const c_char, wide: bool) ->
             libc::free(p.cast());
             return ptr::null_mut();
         }
-        f.path = libc::malloc(len + 1).cast();
-        if f.path.is_null() {
+        f.data.path = libc::malloc(len + 1).cast();
+        if f.data.path.is_null() {
             libc::free(p.cast());
             return ptr::null_mut();
         }
         if wide {
             #[cfg(windows)]
             {
-                if libc::wcstombs(f.path, path.cast(), len + 1) != len {
-                    libc::free(f.path.cast());
+                if libc::wcstombs(f.data.path, path.cast(), len + 1) != len {
+                    libc::free(f.data.path.cast());
                     libc::free(p.cast());
                     return ptr::null_mut();
                 }
-                *f.path.add(len) = 0;
+                *f.data.path.add(len) = 0;
             }
         } else {
-            ptr::copy_nonoverlapping(path, f.path, len + 1);
+            ptr::copy_nonoverlapping(path, f.data.path, len + 1);
         }
-        let mut flags = if f.mode == READ {
+        let mut flags = if f.state.mode == Mode::Read {
             libc::O_RDONLY
         } else {
             libc::O_WRONLY
                 | libc::O_CREAT
                 | (if options.exclusive { libc::O_EXCL } else { 0 })
-                | (if options.access == Access::Append {
+                | (if options.access == zlib_core::gzip::Access::Append {
                     libc::O_APPEND
                 } else {
                     libc::O_TRUNC
@@ -296,7 +194,7 @@ unsafe fn open(path: *const c_char, fd: i32, mode: *const c_char, wide: bool) ->
         {
             flags |= libc::O_BINARY;
         }
-        f.fd = if fd == -1 {
+        f.data.fd = if fd == -1 {
             #[cfg(windows)]
             {
                 if wide {
@@ -329,18 +227,19 @@ unsafe fn open(path: *const c_char, fd: i32, mode: *const c_char, wide: bool) ->
             }
             fd
         };
-        if f.fd == -1 {
-            libc::free(f.path.cast());
+        if f.data.fd == -1 {
+            libc::free(f.data.path.cast());
             libc::free(p.cast());
             return ptr::null_mut();
         }
-        if options.access == Access::Append {
-            seek(f.fd, 0, libc::SEEK_END);
-        }
-        if f.mode == READ {
-            f.start = seek(f.fd, 0, libc::SEEK_CUR).max(0);
-        }
-        f.restart();
+
+        f.state.opened(
+            options.access,
+            &mut Native {
+                data: &mut f.data,
+                caller: ptr::null_mut(),
+            },
+        );
         p
     }
 }
@@ -385,26 +284,28 @@ unsafe extern "C" fn gzdopen(fd: c_int, mode: *const c_char) -> *mut File {
 // nullable pointer to a handle exclusively lent for the call.
 #[unsafe(no_mangle)]
 extern "C" fn gzbuffer(file: Option<&mut File>, size: c_uint) -> c_int {
-    let Some(f) = file else {
-        return -1;
-    };
-    if f.size != 0 || size.checked_mul(2).is_none() {
-        return -1;
-    }
-    f.want = size.max(8);
-    0
+    file.map_or(-1, |f| f.state.buffer(size))
 }
 
 // SAFETY: Unique zlib.h export with a nullable, exclusive handle.
 #[unsafe(no_mangle)]
 extern "C" fn gzrewind(file: Option<&mut File>) -> c_int {
-    file.map_or(-1, File::rewind)
+    // SAFETY: Rewind requires no caller buffer.
+    file.map_or(-1, |f| unsafe { f.call(ptr::null_mut(), |d| d.rewind()) })
 }
 
 // SAFETY: Unique zlib.h export with a nullable, exclusive handle.
 #[unsafe(no_mangle)]
 extern "C" fn gzseek64(file: Option<&mut File>, offset: i64, whence: c_int) -> i64 {
-    file.map_or(-1, |f| f.seek(offset, whence))
+    let origin = match whence {
+        libc::SEEK_SET => Origin::Start,
+        libc::SEEK_CUR => Origin::Current,
+        _ => return -1,
+    };
+    // SAFETY: The descriptor and cursor belong to this exclusive file.
+    file.map_or(-1, |f| unsafe {
+        f.call(ptr::null_mut(), |d| d.seek(offset, origin))
+    })
 }
 
 #[allow(clippy::useless_conversion)] // z_off_t can be 32-bit.
@@ -417,7 +318,7 @@ extern "C" fn gzseek(file: Option<&mut File>, offset: Offset, whence: c_int) -> 
 // SAFETY: Unique zlib.h export with a nullable handle.
 #[unsafe(no_mangle)]
 extern "C" fn gztell64(file: Option<&File>) -> i64 {
-    file.map_or(-1, File::tell)
+    file.map_or(-1, |f| f.state.tell(f.x.pos))
 }
 
 #[allow(clippy::useless_conversion)]
@@ -433,12 +334,9 @@ extern "C" fn gzoffset64(file: Option<&File>) -> i64 {
     let Some(f) = file else {
         return -1;
     };
-    let pos = seek(f.fd, 0, libc::SEEK_CUR);
-    if pos != -1 && f.mode == READ {
-        pos.wrapping_sub(f.stream.avail_in.into())
-    } else {
-        pos
-    }
+    let pos = seek(f.data.fd, 0, libc::SEEK_CUR);
+
+    f.state.offset(pos, f.data.stream.avail_in)
 }
 
 #[allow(clippy::useless_conversion)]
@@ -451,7 +349,7 @@ extern "C" fn gzoffset(file: Option<&File>) -> Offset {
 // SAFETY: Unique zlib.h export with a nullable handle.
 #[unsafe(no_mangle)]
 extern "C" fn gzeof(file: Option<&File>) -> c_int {
-    file.map_or(0, |f| if f.mode == READ { f.past } else { 0 })
+    file.map_or(0, |f| i32::from(f.state.eof()))
 }
 
 // SAFETY: Unique zlib.h export. Any non-null result pointer is writable
@@ -464,15 +362,15 @@ unsafe extern "C" fn gzerror(file: Option<&File>, err: *mut c_int) -> *const c_c
     if !err.is_null() {
         // SAFETY: The caller provides a writable integer.
         unsafe {
-            *err = f.err;
+            *err = f.state.err;
         }
     }
-    if f.err == MEM_ERROR {
+    if f.state.err == MEM_ERROR {
         c"out of memory".as_ptr()
-    } else if f.msg.is_null() {
+    } else if f.data.msg.is_null() {
         c"".as_ptr()
     } else {
-        f.msg
+        f.data.msg
     }
 }
 
@@ -480,74 +378,26 @@ unsafe extern "C" fn gzerror(file: Option<&File>, err: *mut c_int) -> *const c_c
 #[unsafe(no_mangle)]
 extern "C" fn gzclearerr(file: Option<&mut File>) {
     if let Some(f) = file {
-        if f.mode == READ {
-            f.eof = 0;
-            f.past = 0;
-        }
-        f.clear();
-    }
-}
-
-// SAFETY: Each CRT exposes the current thread's errno slot with this ABI.
-unsafe extern "C" {
-    #[cfg_attr(windows, link_name = "_errno")]
-    #[cfg_attr(target_vendor = "apple", link_name = "__error")]
-    #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
-    fn errno_slot() -> *mut c_int;
-}
-
-impl File {
-    fn io_error(&mut self) {
-        // SAFETY: errno is thread-local. The CRT's error string is copied
-        // into handle-owned storage before making another strerror call.
+        // SAFETY: Clear touches only file-owned buffers.
         unsafe {
-            let code = *errno_slot();
-            self.again = i32::from(code == libc::EAGAIN || code == libc::EWOULDBLOCK);
-            let text = libc::strerror(code);
-            self.error(
-                ERRNO,
-                if text.is_null() {
-                    c"stdio error (consult errno)"
-                } else {
-                    CStr::from_ptr(text)
-                },
-            );
+            f.call(ptr::null_mut(), |d| d.clear_error());
         }
     }
 }
-
-mod read;
-mod write;
 
 // SAFETY: The pointer is a live exclusive handle or null. Only successful
 // mode validation transfers ownership of the file and all its buffers.
-unsafe fn close(p: *mut File, mode: i32) -> i32 {
+unsafe fn close(p: *mut File, mode: Option<Mode>) -> i32 {
     // SAFETY: The handle is live through the final stream cleanup. Each
     // allocation was made by malloc or is null. No references survive free.
     unsafe {
         let Some(f) = p.as_mut() else {
             return STREAM_ERROR;
         };
-        if mode != 0 && f.mode != mode {
+
+        let Some(rc) = f.call(ptr::null_mut(), |d| d.close(mode)) else {
             return STREAM_ERROR;
-        }
-        let mut rc = if f.mode == WRITE {
-            f.finish()
-        } else if f.err == BUF_ERROR {
-            BUF_ERROR
-        } else {
-            OK
         };
-        if f.mode == READ && f.size != 0 {
-            crate::inflate::end(&raw mut f.stream);
-        }
-        libc::free(f.output.cast());
-        libc::free(f.input.cast());
-        f.clear();
-        libc::free(f.path.cast());
-        if libc::close(f.fd) != 0 {
-            rc = ERRNO;
-        }
         libc::free(p.cast());
         rc
     }
@@ -557,21 +407,21 @@ unsafe fn close(p: *mut File, mode: i32) -> i32 {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn gzclose(file: *mut File) -> c_int {
     // SAFETY: Accept either mode and consume the handle once.
-    unsafe { close(file, 0) }
+    unsafe { close(file, None) }
 }
 
 // SAFETY: Unique zlib.h export. Caller transfers a reader or lends a writer.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn gzclose_r(file: *mut File) -> c_int {
     // SAFETY: close checks the mode before taking ownership.
-    unsafe { close(file, READ) }
+    unsafe { close(file, Some(Mode::Read)) }
 }
 
 // SAFETY: Unique zlib.h export. Caller transfers a writer or lends a reader.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn gzclose_w(file: *mut File) -> c_int {
     // SAFETY: close checks the mode before taking ownership.
-    unsafe { close(file, WRITE) }
+    unsafe { close(file, Some(Mode::Write)) }
 }
 
 #[cfg(windows)]

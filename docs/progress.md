@@ -35,5 +35,11 @@ The shared safe one-shot loop handles chunking, finishing, errors and
 lengths. Gzip and one-shot adapters bypass exported codec functions.
 Commit and milestone matrices and three seeds passed. 88 one-shot cases
 averaged 0.71927× runtime with maximum RSS 1.05540× (build/refactor5*.log).
-Next extract gzip policy. Lifecycle cleanup, audit and full acceptance
-remain pending.
+
+Gzip uses safe state, offsets and device, memory and codec traits.
+Simulated files cover failed allocations, stalled output, pushback,
+seeking and transparent reads. Four seeds and both sampled matrices
+passed (build/refactor6*.log). The 22 gzip cases averaged 0.89968×
+runtime with RSS up to 1.04422×. Preliminary expanded coverage measured
+97.01% lines and 91.38% branches. Next finish lifecycle and allocation
+policy, audit FFI, then repeat the complete acceptance suite.

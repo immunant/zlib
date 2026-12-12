@@ -60,20 +60,7 @@ impl Options {
     }
 }
 
-/// Logical read position and remaining buffered range.
-pub struct Buffered {
-    pub available: u32,
-    pub position: i64,
-}
-
-impl Buffered {
-    pub fn take(&mut self, requested: u32) -> u32 {
-        let count = self.available.min(requested);
-        self.available -= count;
-        self.position = self.position.wrapping_add(count.into());
-        count
-    }
-}
+pub mod file;
 
 #[cfg(test)]
 mod tests;
