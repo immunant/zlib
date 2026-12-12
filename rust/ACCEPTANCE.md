@@ -2,7 +2,7 @@
 
 The reference is zlib 1.3.2.1-motley at
 `8a9077c7d85fc1cecea70f857829a66f3111c57f`. The staged Linux library
-has SHA-256 `eb7acd0d2cd1c0d1bbced12e4a8c675b127673aacf7b6dbee56c3077e21c9960`.
+has SHA-256 `ac626b4f114ed0cb978958ad6b22c1e3bf5f1735081064794b00eddb9f4b37c0`.
 All other targets remain unverified. See [native packaging](README.md#native-packaging)
 for the portability review and [progress](../docs/progress.md) for local logs.
 
@@ -11,8 +11,8 @@ for the portability review and [progress](../docs/progress.md) for local logs.
 Use the [pinned reference build and benchmark settings](../bench/README.md).
 Run the commands below from the repository root with the Canterbury
 submodule present. The release link uses Rust's static archive, the
-variadic C shim and the platform C runtime. No C zlib objects or system
-zlib dependencies enter the candidate.
+variadic C shim and the platform C runtime. The only ELF NEEDED entry
+is libc.so.6. The SONAME is libz.so.1.
 
 ```sh
 sh bench/reference.sh
@@ -21,13 +21,15 @@ cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D war
 cargo test --manifest-path rust/Cargo.toml --workspace
 python3 -B -m unittest discover -s bench
 python3 -B rust/test_stage.py
+python3 -B rust/test_architecture.py
+python3 -B rust/architecture.py
 python3 -B zlib-cross-matrix/test_matrix.py
 python3 rust/stage.py
 python3 -B rust/check.py --seeds 64
 python3 -B rust/coverage.py
 make -C zlib-cross-matrix commit
 make -C zlib-cross-matrix milestone
-make -C zlib-cross-matrix full JOBS=20
+make -C zlib-cross-matrix full JOBS=8
 ```
 
 Run the [full benchmark command](README.md#linux-x86-64) after other
@@ -53,14 +55,25 @@ tests finish, followed by `python3 -B bench/tables.py` and
   The 32nd pair balances the measurement order. Allocator peaks are
   recorded separately from process RSS.
 
+## Architecture
+
+The [boundary audit](ARCHITECTURE.md) records each native responsibility
+and the checks on the dependency graph, source and internal calls. Core
+grew from 2,630 to 4,916 production lines with zero unsafe blocks.
+FFI went from 3,949 to 3,055 lines. Narrower memory and callback
+adapters raised the explicit unsafe block count from 169 to 184.
+The only explicit loop in FFI bounds checksum slices. The core controls
+all codec loops, including callback, one-shot and gzip operations.
+The independently testable Rust interfaces remain internal.
+
 ## Coverage and safety
 
 | Measurement | Result |
 | --- | --- |
 | Applicable public functions exercised | 95/95 |
-| Core line coverage | 1,778/1,818 (97.80%) |
-| Core branch coverage | 558/586 (95.22%) |
-| Applicable production unsafe blocks entered | 167/167 |
+| Core line coverage | 3,370/3,469 (97.15%) |
+| Core branch coverage | 1,230/1,346 (91.38%) |
+| Applicable production unsafe blocks entered | 182/182 |
 | Known regression groups exercised | 9/9 |
 
 All 93 functions in the reference binary were exercised. The two
@@ -78,7 +91,7 @@ soundness. Two production blocks were excluded.
 * [ffi/src/lib.rs line 16](ffi/src/lib.rs#L16) calls abort on panic.
   Exercising this fallback requires an internal bug or deliberately
   panicking in the library. No supported API path should reach it.
-* [ffi/src/gzip.rs line 561](ffi/src/gzip.rs#L561) forwards a Windows
+* [ffi/src/gzip.rs line 434](ffi/src/gzip.rs#L434) forwards a Windows
   wide path from gzopen_w. Linux builds omit it.
 
 The known regression groups and their checks are listed below.
@@ -100,12 +113,30 @@ writes zeros for that case. A stalled direct write snapshots pending
 bytes to avoid borrowing across calls. This can require extra memory
 on the error path. See [gzip file behavior](README.md#linux-x86-64).
 
+## Subsystem verification
+
+Each codec, one-shot and file milestone passed the 20-configuration
+sample on three files and the 200-configuration sample on all 11 files.
+The latter gives 2,200 byte comparisons and 26,400 decompressions per
+milestone. Each commit was measured on the affected operations before
+commit. The remaining operations were measured subsequently by staging
+each Git archive and checking that the release SHA-256 matched its
+earlier measurement. The combined rows below cover 328 distinct cases
+each, all using the same pinned C build identity and frozen settings.
+
+| Commit | Subsystem | Cases before commit | Runtime | Maximum RSS |
+| --- | --- | ---: | ---: | ---: |
+| 7d415de6 | Deflate | 110 | 0.75346× | 1.04371× |
+| cb61d48e | Inflate | 143 | 0.74756× | 1.06019× |
+| 07e92380 | One-shot | 88 | 0.74927× | 1.08354× |
+| 7da516da | Gzip | 22 | 0.75091× | 1.07201× |
+
 ## Final results
 
-All 17 Rust tests, seven benchmark tests, four matrix tests and two
-packaging tests passed. The original tests, Clippy and formatting
-checks passed. All 64 seeds matched, including 5,017 inflate fixtures
-per seed. The commit and milestone samples passed. The unsampled run
+All 28 Rust tests, seven benchmark tests, four matrix tests, four
+architecture tests and two packaging tests passed. The original tests,
+Clippy and formatting checks passed. All 64 seeds matched, including
+5,017 inflate fixtures per seed. The commit and milestone samples passed. The unsampled run
 compressed all 11 files at 3,600 configurations each with both libraries.
 All 39,600 pairs matched byte for byte. Each of the four producer and
 consumer combinations passed 118,800 decompressions with three buffer
@@ -115,15 +146,57 @@ The table gives Rust divided by C. The first row is a subset of the second.
 
 | Workload | Runtime | Highest peak RSS ratio |
 | --- | ---: | ---: |
-| 132 default workloads | 0.70724× | 1.04509× |
-| [All 328 workloads](../bench/candidate/summary.json) | 0.74656× | 1.05693× |
-| [Huffman tables](../bench/candidate/tables/result.json) | 0.92460× | 1.05785× |
-| [Block encoder](../bench/candidate/blocks/result.json) | 0.75482× | 1.03021× |
+| 132 default workloads | 0.66936× | 1.04467× |
+| [All 328 workloads](../bench/candidate/summary.json) | 0.72126× | 1.08731× |
+| [Huffman tables](../bench/candidate/tables/result.json) | 0.92003× | 1.06428× |
+| [Block encoder](../bench/candidate/blocks/result.json) | 0.75518× | 1.03171× |
 
-The 95% interval for the 328-workload mean was 0.74649–0.74670×.
-Of those cases, 83 took longer in Rust. The highest runtime ratio was
-1.64152× for xargs.1 with inflateBack at level 0. All 196 workloads
-with allocation callbacks had equal allocator peaks. The
-[raw measurements](../bench/candidate/raw.jsonl) and
-[build and input metadata](../bench/candidate/metadata.json) preserve
-the paired measurements, frozen settings and exact library identities.
+The 95% interval for the 328-workload mean was 0.72119–0.72140×.
+Of those cases, 89 took longer in Rust. The highest runtime ratio was
+1.62048× for grammar.lsp with inflateBack at level 0. Peak RSS was
+closest to the limit for cp.html with deflate dictionaries
+(2,428 KiB C and 2,640 KiB Rust).
+Both requested a peak of 536,224 bytes from the custom allocator.
+All 196 workloads with allocation callbacks had equal allocator peaks.
+
+The [raw measurements](../bench/candidate/raw.jsonl) and
+[metadata](../bench/candidate/metadata.json) preserve the paired times,
+settings and library identities. The checkout field records HEAD at
+measurement time, before committing the Adler change as b57bbcca.
+The independently staged matrix and fuzz build matched the repository
+release byte for byte. The hash at the top identifies both copies.
+
+## Comparison with the previous Rust library
+
+At 590f4f66 the runtime ratio was 0.74656× C and maximum RSS was
+1.05693× C. After the boundary cleanup at 9886509b, runtime reached
+0.75218× C. A paired run against the earlier Rust library showed
+Adler-32 taking 4.56% longer and level-zero inflate 3.19% longer.
+The 950-byte compiled Adler update function was identical in both
+builds, so the timing difference alone did not identify a source change.
+
+Reducing Adler chunks to 2,048 bytes allows two column sums to share
+a 16-bit addition before widening. The maximum sum is 65,280. Tests
+check unequal column weights and maximal inputs around the new and old
+reduction boundaries. The final runtime ratio relative to C improved
+3.39% over 590f4f66.
+
+A separate [paired Rust comparison](../bench/candidate/previous-rust/summary.json)
+measured 0.96701× the previous Rust runtime across all 328 cases. The
+[recorded libraries](../bench/candidate/previous-rust/metadata.json)
+are in measurement order. For this diagnostic the first worker loaded
+a rebuild of 590f4f66 with the original release hash, using the same
+batches, worker and CPU as the C comparison. The C build fields describe
+the reference headers and toolchain. The [timings](../bench/candidate/previous-rust/raw.jsonl)
+give 0.71301× for Adler-32 and 0.79345× for level-zero inflate.
+
+The direct run showed slower initialization and callback cases. A
+[repeat of 86 cases](../bench/candidate/previous-rust/repeat/raw.jsonl)
+kept the same binaries and settings. Deflate initialization at memory
+level 4 moved from 1.24955× to 0.9984×. Level-zero inflateBack on
+asyoulik.txt moved from 1.22708× to 0.9859×. These outliers did not
+reproduce. Across all inflateBack cases the ratios were 1.01346× and
+1.00297×. Inflate initialization remained slower at 1.01994× and
+1.01867×, with unchanged allocation peaks. Parameter changes and
+gzip writes were within 0.7% of the earlier Rust times in both runs.
+The acceptance numbers above use the entire original run.

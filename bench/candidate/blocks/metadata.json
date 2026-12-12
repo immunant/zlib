@@ -1,6 +1,6 @@
 {
   "candidate_build": {
-    "core": "d8e93ffa961abaadf4345783f523151fcecf15a85fde23f4eabbd8cd8368a3d0",
+    "core": "2b4efe48d461d94abf63a04e24eb6c28c09eabe25262d493fc01d219383d6a80",
     "flags": [
       "-Copt-level=3",
       "-Cpanic=abort",
@@ -9,7 +9,7 @@
     "reference_object": "601a5763cbaca99465fbf278dbe1135cf1181c38856266acc27c16d8e9341829",
     "rustc": "rustc 1.94.1 (e408947bf 2026-03-25)\nbinary: rustc\ncommit-hash: e408947bfd200af42db322daf0fadfe7e26d3bd1\ncommit-date: 2026-03-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.94.1\nLLVM version: 21.1.8\n"
   },
-  "checkout": "6bbb8badb9a547886ebb0b05d383aaaf1e9fbcf4",
+  "checkout": "9886509b9606db1b3f27dcb6ef2370f5ece56d51",
   "compiler": "gcc (GCC) 16.2.1 20260810\nCopyright (C) 2026 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
   "corpus": {
     "samples": "1d59049ef0e094ef1d0a9fcef028c4a18fae2f8904a98678cabed1045341f891"
@@ -18,11 +18,11 @@
   "governor": "powersave",
   "libraries": [
     {
-      "path": "/mnt/ssd1/ahomescu/development/immunant/zlib/build/blocks-0oop0418/reference",
+      "path": "/mnt/ssd1/ahomescu/development/immunant/zlib/build/blocks-7svmyrv5/reference",
       "sha256": "e093ae1e1034fd563d1c2825d7d9fca7f6199b0730c6647c9d1aa5f4a0111090"
     },
     {
-      "path": "/mnt/ssd1/ahomescu/development/immunant/zlib/build/blocks-0oop0418/candidate",
+      "path": "/mnt/ssd1/ahomescu/development/immunant/zlib/build/blocks-7svmyrv5/candidate",
       "sha256": "89c48045773ed7ed8954e20637a4e8a3df5f204301a6d7a7a9c40a114d64b8b5"
     }
   ],
