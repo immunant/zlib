@@ -19,19 +19,19 @@ direct differential testing and timing of these two symbols are unavailable.
 Rust zero-fills seek gaps where C leaks uninitialized bytes and discards
 unaccepted caller buffers on stalled writes. See the Rust README.
 
-Linux x86-64 gzip milestone
-* Seventeen Rust tests, Clippy, seven benchmark tests and [C tests](../build/formatted-c.log)
-  including infcover passed. The [ABI and differential checks](../build/gzip-fuzz.log)
+Linux x86-64 packaging checks
+* Seventeen Rust tests, Clippy, seven benchmark tests and [C tests](../build/acceptance-c.log)
+  including infcover passed. The [ABI and differential checks](../build/acceptance-fuzz.log)
   exercised all 93 reference exports and both formatted functions. The
   original shared example and minigzip binaries ran without relinking.
-  Eight seeds covered streaming, one-shot calls and malformed input.
+  64 seeds covered streaming, one-shot calls and malformed input.
   Allocation failures, copies and cleanup matched the reference.
-* The [20-config](../build/matrix/formatted-commit.log) and
+* The [20-config](../build/matrix/acceptance-commit.log) and
   [200-config](../build/matrix/gzip-milestone.log) samples matched 60
   and 2,200 compressed streams byte for byte. All 720 and 26,400
   decompressions passed across the four producer and consumer pairs.
-* [Coverage](../build/coverage/tmp7_kpprml/lines.txt) reached 1778/1818 core
-  lines and 558/586 core branches. [All 166 applicable unsafe blocks](../build/coverage/tmp7_kpprml/unsafe.txt)
+* [Coverage](../build/coverage/tmpj1ppdgak/lines.txt) reached 1778/1818 core
+  lines and 558/586 core branches. [All 166 applicable unsafe blocks](../build/coverage/tmpj1ppdgak/unsafe.txt)
   ran. Only the unreachable panic abort and Windows gzopen_w were excluded.
 * [328 workloads](../build/bench-f_hlwnev/summary.json) averaged 0.74978× C
   runtime and at most 1.05233× RSS. The 132 default cases averaged
@@ -40,6 +40,12 @@ Linux x86-64 gzip milestone
   runtime and 1.05510× RSS, [blocks](../build/gzip-blocks.log) 0.75426×
   and 1.03850×.
 
-Next stage native Windows and macOS packaging, verify unchanged Linux
-output, run the unsampled matrix and 64 differential seeds, then complete
-the final acceptance review. No known blockers.
+Native staging now selects ELF, Mach-O or Windows DLL link settings.
+Two Linux command-generation tests verified the planned names, versions
+and exports. The Linux library digest stayed identical to the benchmark
+build (34112908e00cd3c8 prefix). All other platforms remain unverified.
+
+The unsampled matrix is running. A new stalled direct write regression
+showed that C retries the unconsumed suffix during flush. Next retain
+a private snapshot in Rust, verify the regression, then rerun acceptance
+and benchmarks against that build. No external blockers.
