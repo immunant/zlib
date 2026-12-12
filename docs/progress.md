@@ -19,29 +19,23 @@ The decoder uses fixed-size tables, borrowed storage and a 48-bit lookahead
 for complete matches. Release builds omit the Rust backtrace runtime for RSS.
 
 Current partial results on Linux x86-64
-* Fourteen Rust tests, Clippy, seven benchmark tests and [original C tests](../build/defhist-c.log)
-  including infcover passed. The [ABI and differential checks](../build/defhist-check.log)
+* Fifteen Rust tests, Clippy, seven benchmark tests and [original C tests](../build/blocks-c.log)
+  including infcover passed. The [ABI and differential checks](../build/blocks-check.log)
   verified 56/93 function exports, z_stream and gz_header layouts, 24,874
   checksum and 2,647 lifecycle trace lines. All 5,017 inflate cases matched
   including partial input, invalid streams, in-place output, allocator failures,
   gzip headers and the data_type regression at an exact header boundary.
-* The [20-config](../build/matrix/defhist-commit.log) and
+* The [20-config](../build/matrix/blocks-commit.log) and
   [200-config](../build/matrix/back-milestone.log) samples passed
   180 and 6,600 Rust decompressions. Only C can produce streams so compressed
   byte comparisons are pending.
-* [Coverage](../build/coverage/tmpm55pxb7b/lines.txt) reached 1142/1157 core
-  lines and 349/366 core branches. Only the panic handler's unsafe abort
+* [Coverage](../build/coverage/tmpdaxj8hkh/lines.txt) reached 1462/1496 core
+  lines and 438/460 core branches. Only the panic handler's unsafe abort
   in ffi/src/lib.rs was unexecuted. No API path should panic.
 * [Callback decoding](../build/bench-02zm8b49/summary.json) across 44
   workloads measured 0.95252× runtime and at most 0.99020× peak RSS.
-  Several small or stored cases are slower, up to 1.4851×. Callback
-  correctness matched C across 2,544 cases including failed writes, window
-  wrapping and a regression on six-byte reads in the middle of a code.
 * [Other implemented workloads](../build/bench-1xzj1ymb/summary.json)
   measured 0.61344× runtime and at most 1.00000× peak RSS across 99 cases.
-  Streaming inflate alone reached 0.63135× runtime after batching bit
-  refills and specializing short matches. All 1,934 sync trace lines
-  matched C including retained bits and split markers in all wrappers.
 
 The four uncompress APIs matched 5,548,218 bytes of trace and output
 including truncation, unused input, null and short destinations, and
@@ -58,7 +52,13 @@ bytes including window slides and allocation failures. The [dictionary
 benchmark](../build/bench-x3sw2_lg/summary.json) measured 0.76020×
 runtime and at most 1.02000× peak RSS.
 
-Next generate Huffman codes and emit stored, fixed and dynamic blocks.
+The internal block encoder matched 2,646,065 bytes of output and state
+over 513 stored, fixed and dynamic cases. Ten-bit heap indices fix large
+alphabets. The [block benchmark](../build/blocks-8og2u_3y/result.json)
+measured 0.76106× runtime and 1.03070× peak RSS. Fixed code generation
+runs at compile time and accounts for 18 uncovered lines.
+
+Next implement match search and streaming deflate.
 Compression, gzip file I/O, full matrix, extended fuzzing, performance and
 final acceptance remain pending until the missing APIs are available.
 No known blockers.

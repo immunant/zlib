@@ -41,13 +41,13 @@ def samples():
                 yield sample(kind, bits, leaves)
 
 
-def main():
-    folder = run.Path(tempfile.mkdtemp(dir=run.BUILD, prefix="tables-"))
+def compare(name, obj, cases):
+    folder = run.Path(tempfile.mkdtemp(dir=run.BUILD, prefix=name + "-"))
     print(folder, flush=True)
     source = run.ROOT / "rust/tests"
     flags = ["-Copt-level=3", "-Cpanic=abort", "-Clto"]
     core = run.ROOT / "rust/target/x86_64-unknown-linux-gnu/release/libzlib_core.rlib"
-    archive = folder / "tables.a"
+    archive = folder / f"{name}.a"
     subprocess.run(
         [
             "rustc",
@@ -56,7 +56,7 @@ def main():
             *flags,
             "--extern",
             f"zlib_core={core}",
-            source / "tables.rs",
+            source / f"{name}.rs",
             "-o",
             archive,
         ],
@@ -64,17 +64,15 @@ def main():
     )
     executables = [folder / "reference", folder / "candidate"]
     data = folder / "samples"
-    data.write_bytes(b"".join(samples()))
-    for exe, link in zip(
-        executables, [[run.REF / "inftrees.o"], ["-DRUST_TABLE", archive]]
-    ):
+    data.write_bytes(b"".join(cases))
+    for exe, link in zip(executables, [[run.REF / obj], ["-DRUST_TABLE", archive]]):
         subprocess.run(
             [
                 "gcc",
                 *run.WORKER_FLAGS,
                 "-I",
                 run.REF,
-                source / "tables.c",
+                source / f"{name}.c",
                 *link,
                 "-o",
                 exe,
@@ -82,7 +80,7 @@ def main():
             check=True,
         )
         subprocess.run(
-            [exe, "tables", "0", data, exe.with_suffix(".bin"), "prepare"],
+            [exe, name, "0", data, exe.with_suffix(".bin"), "prepare"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             check=True,
@@ -92,23 +90,21 @@ def main():
     settings = json.loads(run.SETTINGS.read_text())
     os.sched_setaffinity(0, {settings["cpu"]})
     result = run.measure(
-        "/usr/bin/env", executables, ["tables", "0", data, expected], 12, settings
+        "/usr/bin/env", executables, [name, "0", data, expected], 12, settings
     )
     info = dict(
         flags=flags,
         rustc=subprocess.check_output(["rustc", "-Vv"], text=True),
         core=run.digest(core),
-        reference_object=run.digest(run.REF / "inftrees.o"),
+        reference_object=run.digest(run.REF / obj),
     )
-    meta = run.metadata(
-        executables, {data: run.digest(data)}, settings, ["tables"], info
-    )
+    meta = run.metadata(executables, {data: run.digest(data)}, settings, [name], info)
     run.dump(folder / "metadata.json", meta)
     (folder / "result.json").write_text(json.dumps(result, indent=2))
     print(result["runtime"], result["memory"])
     if result["runtime"] >= 1.02 or result["memory"] >= 1.10:
-        raise SystemExit("Table benchmark exceeds limit")
+        raise SystemExit(f"{name} benchmark exceeds limit")
 
 
 if __name__ == "__main__":
-    main()
+    compare("tables", "inftrees.o", samples())

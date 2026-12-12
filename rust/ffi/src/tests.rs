@@ -54,3 +54,64 @@ fn public_layouts() {
         .unwrap();
     assert!(compiler.wait().unwrap().success());
 }
+
+#[test]
+fn block_encoding_in_c_allocated_state() {
+    use zlib_core::deflate::{Config, Encoder};
+    // SAFETY: Simulate the zero-filled encoder used by deflateInit2_.
+    // All fields of this repr(C) structure contain only integer values.
+    let mut e: Encoder = unsafe { std::mem::zeroed() };
+    e.configure(&Config::new(6, 8, -15, 8, 0).unwrap());
+    e.reset(false);
+    let mut buf = [0; 65536];
+    let mut kind = 2;
+    assert_eq!(e.flush_block(&mut buf, 0, None, true, &mut kind), 2);
+    assert_eq!(&buf[..2], &[3, 0]);
+    assert_eq!(kind, 0);
+    kind = 2;
+    // Regression: internal node indices exceed nine bits for a full alphabet.
+    let mut raw = [0; 4096];
+    for (i, byte) in raw.iter_mut().enumerate() {
+        *byte = i as u8;
+        e.tally(&mut buf, 0, *byte);
+    }
+    assert_eq!(
+        e.flush_block(&mut buf, 0, Some(&raw), false, &mut kind),
+        4101
+    );
+    assert_eq!(kind, 0);
+    assert_eq!(&buf[..5], &[0, 0, 16, 255, 239]);
+    assert_eq!(&buf[5..4101], &raw);
+    e.tally(&mut buf, 0, b'a');
+    e.tally(&mut buf, 1, 255);
+    kind = 2;
+    assert_eq!(e.flush_block(&mut buf, 0, None, true, &mut kind), 4);
+    assert_eq!(kind, 1);
+    assert_eq!(&buf[..4], &[0x4b, 0x1c, 0x05, 0]);
+    // Exercise overlong trees, repeats and byte alignment across blocks.
+    let (mut a, mut b) = (1, 2);
+    for i in 0..18 {
+        for _ in 0..a {
+            e.tally(&mut buf, 0, i);
+        }
+        (a, b) = (b, a + b);
+    }
+    e.flush_block(&mut buf, 0, None, true, &mut kind);
+    assert_eq!(buf[0] & 7, 5);
+    for i in 0..256 {
+        e.tally(&mut buf, 1 + i * 124, i as u8);
+    }
+    let n = e.flush_block(&mut buf, 0, None, false, &mut kind);
+    assert_eq!(buf[0] & 7, 4);
+    let n = e.flush_bits(&mut buf, n);
+    assert!(e.bi_valid < 8);
+    let end = e.align(&mut buf, n);
+    assert!(end > n && e.bi_valid < 8);
+    let header = 4 + (e.bi_valid as usize + 3).div_ceil(8);
+    e.level = 0;
+    assert_eq!(
+        e.flush_block(&mut buf, 0, Some(&[]), true, &mut kind),
+        header
+    );
+    assert_eq!(e.bi_used, 8);
+}

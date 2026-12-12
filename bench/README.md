@@ -112,3 +112,11 @@ The supplemental `--ops deflate-dict` initializes a zlib encoder at
 level 6, sets the corpus file as a dictionary, copies the encoder,
 retrieves the dictionary from the copy and releases both streams.
 Compare the resulting bytes and measure 80 sequences in each batch.
+
+After staging, run `python3 -B bench/blocks.py` to compare the Rust block
+encoder with the pinned trees.o on Linux x86-64. Test 513 deterministic
+token streams including skewed frequencies, empty blocks, fixed strategy,
+literal-only stored blocks and length/distance pairs. Compare pending
+bytes, residual bits, final bit count and data type before timing 12 passes
+per batch using the same protocol as tables.py. Both encoders use
+preallocated storage. This test excludes match search and stream framing.

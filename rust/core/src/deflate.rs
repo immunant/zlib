@@ -2,6 +2,7 @@
 //! trees.c and compress.c. The C allocator observes the entire state size.
 use core::ffi::{c_long, c_ulong};
 pub mod history;
+mod trees;
 
 pub struct Config {
     pub wrap: i32,
@@ -79,7 +80,7 @@ pub struct Encoder {
     pub lengths: [Node; 39],
     pub descriptors: [TreeDesc; 3],
     pub bl_count: [u16; 16],
-    pub heap: [i32; 573],
+    pub heap: [u32; 573],
     pub heap_len: i32,
     pub heap_max: i32,
     pub depth: [u8; 573],
