@@ -4,10 +4,7 @@ use core::ffi::{CStr, c_char, c_int, c_uint, c_ulong};
 use core::ptr;
 use zlib_core::deflate::{Config, Encoder, bound, tight_bound};
 
-const INIT: i32 = 42;
-const GZIP: i32 = 57;
-const BUSY: i32 = 113;
-const FINISH: i32 = 666;
+use zlib_core::deflate::driver::*;
 
 // Match deflate_state through head, using a byte offset for pending_out.
 // Encoder contains the remainder, starting at ins_h.
@@ -44,13 +41,7 @@ unsafe fn checked<'a>(s: *mut Stream) -> Option<&'a mut State> {
             return None;
         }
         let p = (*s).state.cast::<State>();
-        if p.is_null()
-            || (*p).owner != s
-            || !matches!(
-                (*p).status,
-                INIT | GZIP | 69 | 73 | 91 | 103 | BUSY | FINISH
-            )
-        {
+        if p.is_null() || (*p).owner != s || !valid_status((*p).status) {
             return None;
         }
         // Use the current caller borrow when accessing the embedded stream.
@@ -288,40 +279,28 @@ unsafe extern "C" fn deflateBound_z(s: *mut Stream, len: usize) -> usize {
         return bound(len, None, 0);
     };
     let e = &state.encoder;
-    let wrapper = match state.wrap.abs() {
-        0 => 0,
-        1 => {
-            if e.strstart != 0 {
-                10
-            } else {
-                6
-            }
+    let wrapper = e.wrapper_size(state.wrap, || {
+        let h = state.header;
+        if h.is_null() {
+            return (None, 0, 0, false);
         }
-        _ => {
-            let h = state.header;
-            let mut size = 18usize;
-            if !h.is_null() {
-                // SAFETY: Read only the fields used by deflateBound. Name
-                // and comment are terminated strings by the header contract.
-                unsafe {
-                    if !(*h).extra.is_null() {
-                        size = size.wrapping_add((*h).extra_len.wrapping_add(2) as usize);
-                    }
-                    for string in [(*h).name, (*h).comment] {
-                        if !string.is_null() {
-                            size = size.wrapping_add(
-                                CStr::from_ptr(string.cast()).to_bytes_with_nul().len(),
-                            );
-                        }
-                    }
-                    if (*h).hcrc != 0 {
-                        size = size.wrapping_add(2);
-                    }
+        // SAFETY: Read only present fields, including string terminators.
+        unsafe {
+            let len = |p: *mut u8| {
+                if p.is_null() {
+                    0
+                } else {
+                    CStr::from_ptr(p.cast()).to_bytes_with_nul().len()
                 }
-            }
-            size
+            };
+            (
+                (!(*h).extra.is_null()).then(|| (*h).extra_len),
+                len((*h).name),
+                len((*h).comment),
+                (*h).hcrc != 0,
+            )
         }
-    };
+    });
     bound(len, Some((state.w_bits, e.hash_bits, e.level)), wrapper)
 }
 
@@ -425,11 +404,10 @@ pub(crate) unsafe extern "C" fn deflateParams(
     let Some(mut state) = (unsafe { checked(s) }) else {
         return STREAM_ERROR;
     };
-    let level = if level == -1 { 6 } else { level };
-    if !(0..=9).contains(&level) || !(0..=4).contains(&strategy) {
+    let Some((level, flush)) = state.encoder.parameters(state.last_flush, level, strategy) else {
         return STREAM_ERROR;
-    }
-    if state.last_flush != -2 && state.encoder.changes_algorithm(level, strategy) {
+    };
+    if flush {
         // SAFETY: End the private borrow before flushing and reacquire
         // it afterwards. The caller retains the stream throughout.
         unsafe {
@@ -448,22 +426,8 @@ pub(crate) unsafe extern "C" fn deflateParams(
             }
         }
     }
-    if state.encoder.level != level {
-        if state.encoder.level == 0 && state.encoder.matches != 0 {
-            // SAFETY: Borrow the initialized prefixes and the full hash
-            // table held by this stream to apply deferred window slides.
-            let (e, mut h) = unsafe { history::history(state, 0) };
-            if e.matches == 1 {
-                h.slide_hash();
-                e.slid = 1;
-            } else {
-                h.head.fill(0);
-                e.slid = 0;
-            }
-            e.matches = 0;
-        }
-        state.encoder.set_level(level);
-    }
-    state.encoder.strategy = strategy;
+    // SAFETY: Lend the exclusive hash tables to the attached encoder.
+    let regions = unsafe { history::Regions::new(state) };
+    state.encoder.apply(level, strategy, regions);
     OK
 }

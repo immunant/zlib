@@ -49,6 +49,7 @@ pub struct Node {
 
 // Offsets in place of the two pointers in tree_desc keep state relocatable.
 #[repr(C)]
+#[derive(Default, Clone, Copy)]
 pub struct TreeDesc {
     pub tree: usize,
     pub max_code: i32,
@@ -204,3 +205,5 @@ pub fn bound(len: usize, settings: Option<(u32, u32, i32)>, wrapper: usize) -> u
 
 #[cfg(test)]
 mod tests;
+
+pub mod driver;

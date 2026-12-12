@@ -8,33 +8,66 @@ use zlib_core::deflate::history::History;
 // Reset initialized head. high_water records initialized window bytes and
 // min(high_water, width) initialized previous-position entries.
 pub(super) unsafe fn history(state: &mut State, incoming: usize) -> (&mut Encoder, History<'_>) {
-    let width = state.w_size as usize;
+    // SAFETY: Private buffers are disjoint from the encoder and exclusive.
+    let regions = unsafe { Regions::new(state) };
     let e = &mut state.encoder;
-    let old = e.high_water as usize;
-    let end = (e.strstart + e.lookahead) as usize;
-    let high = (end + incoming.min(width * 2) + 258)
-        .min(width * 2)
-        .max(old);
-    // SAFETY: Both new ranges are bounded by the original allocations.
-    // Initialize before forming typed references, even for hash slots
-    // that C leaves unused. An existing live prefix is never overwritten.
-    unsafe {
-        if high > old {
-            state.window.add(old).write_bytes(0, high - old);
-            let prev = old.min(width);
-            state.prev.add(prev).write_bytes(0, high.min(width) - prev);
-            e.high_water = high as c_ulong;
-        }
-        let buffers = History {
-            width,
-            window: slice::from_raw_parts_mut(state.window, high),
-            prev: slice::from_raw_parts_mut(state.prev, high.min(width)),
-            head: slice::from_raw_parts_mut(state.head, e.hash_size as usize),
-        };
-        (e, buffers)
+    // SAFETY: The caller lends all buffers for the state borrow.
+    let h = unsafe { regions.borrow(e, incoming) };
+    (e, h)
+}
+
+pub(super) struct Regions {
+    width: usize,
+    window: *mut u8,
+    prev: *mut u16,
+    head: *mut u16,
+}
+
+impl Storage for Regions {
+    fn history(&mut self, e: &mut Encoder, incoming: usize) -> History<'_> {
+        // SAFETY: Only the attached driver has access to these regions.
+        unsafe { self.borrow(e, incoming) }
     }
 }
 
+impl Regions {
+    // SAFETY: Use only with the originating encoder during its exclusive borrow.
+    pub(super) unsafe fn new(state: &State) -> Self {
+        Self {
+            width: state.w_size as usize,
+            window: state.window,
+            prev: state.prev,
+            head: state.head,
+        }
+    }
+
+    // SAFETY: Caller lends all three allocations exclusively for this lifetime.
+    unsafe fn borrow<'a>(&self, e: &mut Encoder, incoming: usize) -> History<'a> {
+        let width = self.width;
+        let old = e.high_water as usize;
+        let end = (e.strstart + e.lookahead) as usize;
+        let high = (end + incoming.min(width * 2) + 258)
+            .min(width * 2)
+            .max(old);
+        // SAFETY: Both new ranges are bounded by the original allocations.
+        // Initialize before forming typed references, even for hash slots
+        // that C leaves unused. An existing live prefix is never overwritten.
+        unsafe {
+            if high > old {
+                self.window.add(old).write_bytes(0, high - old);
+                let prev = old.min(width);
+                self.prev.add(prev).write_bytes(0, high.min(width) - prev);
+                e.high_water = high as c_ulong;
+            }
+            History {
+                width,
+                window: slice::from_raw_parts_mut(self.window, high),
+                prev: slice::from_raw_parts_mut(self.prev, high.min(width)),
+                head: slice::from_raw_parts_mut(self.head, e.hash_size as usize),
+            }
+        }
+    }
+}
 // SAFETY: Unique zlib.h export. The dictionary must be readable for len
 // bytes and separate from the stream and its private allocations.
 #[unsafe(no_mangle)]
@@ -48,14 +81,15 @@ unsafe extern "C" fn deflateSetDictionary(
         return STREAM_ERROR;
     };
     let wrap = state.wrap;
-    if dictionary.is_null()
-        || wrap == 2
-        || (wrap == 1 && state.status != INIT)
-        || state.encoder.lookahead != 0
-    {
+    if dictionary.is_null() {
         return STREAM_ERROR;
     }
-    let keep = len.min(state.w_size) as usize;
+    let Some(keep) = state
+        .encoder
+        .dictionary_size(wrap, state.status, state.w_size, len)
+    else {
+        return STREAM_ERROR;
+    };
     // SAFETY: The non-null buffer contains the entire dictionary. Its
     // retained suffix is at most 32768 bytes. History and input do not
     // alias. The public input cursors remain unchanged by this operation.

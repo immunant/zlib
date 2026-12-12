@@ -20,7 +20,9 @@ passed (build/refactor1.log). gzread measured 0.84656× runtime and
 Shared status and encoder buffer requests now live in core. The failure
 test verifies all four attempts and reverse cleanup. Commit checks passed
 (build/refactor2.log), deflate-init runtime 0.83839× and RSS 1.00178×.
-Next move both codec
-drivers, one-shot calls and gzip file policy. The FFI audit, expanded
-coverage, 64 seeds, milestone and full matrices and complete benchmarks
-are pending implementation. Use the acceptance reproduction commands.
+Core drives deflate framing, flushes, pending output and compression.
+A safe in-memory test finishes with one byte per call. Commit and
+milestone matrices and two differential seeds passed. 110 workloads
+averaged 0.85312× with RSS at most 1.04371× (build/refactor3*.log).
+Next extract inflate and callback scheduling, one-shot calls and gzip
+policy. Lifecycle cleanup and full acceptance remain pending.
