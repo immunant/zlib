@@ -19,18 +19,18 @@ The decoder uses fixed-size tables, borrowed storage and a 48-bit lookahead
 for complete matches. Release builds omit the Rust backtrace runtime for RSS.
 
 Current partial results on Linux x86-64
-* Fifteen Rust tests, Clippy, seven benchmark tests and [original C tests](../build/stream-c.log)
-  including infcover passed. The [ABI and differential checks](../build/stream-check.log)
-  verified 57/93 function exports, z_stream and gz_header layouts, 24,874
+* Fifteen Rust tests, Clippy, seven benchmark tests and [original C tests](../build/params-c.log)
+  including infcover passed. The [ABI and differential checks](../build/params-check.log)
+  verified 59/93 function exports, z_stream and gz_header layouts, 24,874
   checksum and 2,647 lifecycle trace lines. All 5,017 inflate cases matched
   including partial input, invalid streams, in-place output, allocator failures,
   gzip headers and the data_type regression at an exact header boundary.
-* The [20-config](../build/matrix/stream-commit.log) and
+* The [20-config](../build/matrix/params-commit.log) and
   [200-config](../build/matrix/stream-milestone.log) samples matched 60
   and 2,200 compressed streams byte for byte. All 720 and 26,400
   decompressions passed across the four producer and consumer pairs.
-* [Coverage](../build/coverage/tmpow7b3a8h/lines.txt) reached 1717/1757 core
-  lines and 555/586 core branches. Only the panic handler's unsafe abort
+* [Coverage](../build/coverage/tmpj3wni3y1/lines.txt) reached 1738/1778 core
+  lines and 559/588 core branches. Only the panic handler's unsafe abort
   in ffi/src/lib.rs was unexecuted. No API path should panic.
 * [Callback decoding](../build/bench-02zm8b49/summary.json) across 44
   workloads measured 0.95252× runtime and at most 0.99020× peak RSS.
@@ -49,10 +49,12 @@ because it runs at compile time.
 
 Streaming compression matched 19,534,657 bytes of output and call traces,
 including one-byte writes, flushes, copies and split gzip headers.
-Initializing the pending buffer prefix on demand reduced the slowest
-runtime ratio from 1.6300× to 1.1140×. The [44 compression workloads](../build/bench-j8f95bjk/summary.json)
-measured 0.87268× runtime and at most 1.04203× peak RSS.
+The pending buffer grows its initialized prefix on demand. Priming and
+level or strategy changes matched 3,099,337 bytes, including retries
+and a regression where lazy search inherited zero match length.
+[55 compression workloads](../build/bench-pcyi1hsa/summary.json)
+measured 0.89547× runtime and at most 1.02962× peak RSS.
 
-Next implement deflatePrime and deflateParams, then one-shot compression.
+Next implement and verify the four one-shot compression functions.
 Gzip file I/O, the full matrix, extended fuzzing, full benchmarks and
 final acceptance are pending while APIs remain incomplete. No known blockers.

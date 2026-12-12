@@ -137,6 +137,25 @@ impl Encoder {
         self.matches = 0;
     }
 
+    pub fn set_level(&mut self, level: i32) {
+        self.level = level;
+        (
+            self.good_match,
+            self.max_lazy_match,
+            self.nice_match,
+            self.max_chain_length,
+        ) = SETTINGS[self.level as usize];
+    }
+
+    pub fn changes_algorithm(&self, level: i32, strategy: i32) -> bool {
+        let mode = |n| match n {
+            0 => 0,
+            1..=3 => 1,
+            _ => 2,
+        };
+        self.strategy != strategy || mode(level) != mode(self.level)
+    }
+
     pub fn reset(&mut self, keep: bool) {
         self.bi_buf = 0;
         self.bi_valid = 0;
@@ -144,12 +163,7 @@ impl Encoder {
         self.init_block();
         if !keep {
             self.slid = 0;
-            (
-                self.good_match,
-                self.max_lazy_match,
-                self.nice_match,
-                self.max_chain_length,
-            ) = SETTINGS[self.level as usize];
+            self.set_level(self.level);
             self.strstart = 0;
             self.block_start = 0;
             self.lookahead = 0;

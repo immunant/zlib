@@ -39,14 +39,19 @@ impl Encoder {
         if self.prev_length >= self.good_match {
             chain >>= 2;
         }
-        let mut best = self.prev_length.max(2) as usize;
+        let mut best = self.prev_length as usize;
         if best >= 258 {
             return 258.min(self.lookahead);
         }
         let scan: &[u8; 258] = h.window[pos..pos + 258].try_into().unwrap();
         loop {
             let m: &[u8; 258] = h.window[candidate..candidate + 258].try_into().unwrap();
-            if m[best] == scan[best] && m[best - 1] == scan[best - 1] && m[..2] == scan[..2] {
+            // A change from fast to lazy search can preserve a zero length.
+            // Both positions exceed zero, so C then checks the preceding byte.
+            if m[best] == scan[best]
+                && h.window[candidate + best - 1] == h.window[pos + best - 1]
+                && m[..2] == scan[..2]
+            {
                 let len = common(scan, m);
                 if len > best {
                     self.match_start = candidate as u32;
@@ -75,7 +80,8 @@ impl Encoder {
             0
         };
         let len = if head != 0 && pos.wrapping_sub(head) <= h.width - MIN_LOOKAHEAD {
-            self.longest(h, head)
+            self.match_length = self.longest(h, head);
+            self.match_length
         } else {
             2
         };

@@ -120,3 +120,9 @@ literal-only stored blocks and length/distance pairs. Compare pending
 bytes, residual bits, final bit count and data type before timing 12 passes
 per batch using the same protocol as tables.py. Both encoders use
 preallocated storage. This test excludes match search and stream framing.
+
+The supplemental `--ops deflate-params` primes a raw stream with 11 bits,
+then processes four quarters of each file at levels 1, 6 (filtered), 0
+and 6. The worker supplies up to 32 KiB of input per call and enough
+output space for each parameter change. It checks the complete output
+and uses each file's level 6 deflate batch count.

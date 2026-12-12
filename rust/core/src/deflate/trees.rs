@@ -356,6 +356,13 @@ impl Encoder {
         )
     }
 
+    /// Prime adds up to 16 low bits and immediately releases whole bytes.
+    pub fn prime(&mut self, buf: &mut [u8; 2], bits: u16, value: u16) -> usize {
+        let mut out = Writer::new(self, buf, 0);
+        out.put(value & ((1u32 << bits) - 1) as u16, bits);
+        out.save(self, true)
+    }
+
     pub fn flush_bits(&mut self, buf: &mut [u8], pos: usize) -> usize {
         Writer::new(self, buf, pos).save(self, true)
     }

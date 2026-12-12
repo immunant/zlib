@@ -39,6 +39,8 @@ static void *resolve(const char *name) {
 DECLARE(deflateInit2_);
 DECLARE(deflate);
 DECLARE(deflateEnd);
+DECLARE(deflatePrime);
+DECLARE(deflateParams);
 DECLARE(deflateSetDictionary);
 DECLARE(deflateGetDictionary);
 DECLARE(deflateCopy);
@@ -261,6 +263,32 @@ static size_t one_shot(void) {
     }
 }
 
+static size_t params(void) {
+    z_stream s = {0};
+    if (tracking) {
+        s.zalloc = track_alloc;
+        s.zfree = track_free;
+    }
+    CHECK(fn_deflateInit2_(&s, 1, Z_DEFLATED, -15, 8, 0,
+                           ZLIB_VERSION, sizeof(s)) == Z_OK);
+    CHECK(fn_deflatePrime(&s, 11, 0x315) == Z_OK);
+    s.next_out = output;
+    s.avail_out = capacity;
+    const int levels[] = {1, 6, 0, 6};
+    for (unsigned i = 0; i < 4; ++i) {
+        CHECK(fn_deflateParams(&s, levels[i], i == 1 ? Z_FILTERED : 0) == Z_OK);
+        size_t end = input_len * (i+1) / 4;
+        while (s.total_in < end) {
+            s.next_in = input + s.total_in;
+            s.avail_in = end - s.total_in > CHUNK ? CHUNK : end - s.total_in;
+            CHECK(fn_deflate(&s, Z_NO_FLUSH) == Z_OK && !s.avail_in);
+        }
+    }
+    CHECK(fn_deflate(&s, Z_FINISH) == Z_STREAM_END);
+    CHECK(fn_deflateEnd(&s) == Z_OK);
+    return s.total_out;
+}
+
 static int raw;
 
 static size_t stream(void) {
@@ -421,6 +449,13 @@ int main(int argc, char **argv) {
         CHECK(input);
         memcpy(input + input_len, "\0\0\xff\xff", 4);
         input_len += 4;
+    } else if (!strcmp(op, "deflate-params")) {
+        operation = params;
+        LOAD(deflateInit2_);
+        LOAD(deflatePrime);
+        LOAD(deflateParams);
+        LOAD(deflate);
+        LOAD(deflateEnd);
     } else if (!strcmp(op, "deflate-dict")) {
         operation = encoder_dictionary;
         LOAD(deflateInit2_);
@@ -494,7 +529,7 @@ int main(int argc, char **argv) {
     }
     long rss = peak_kib();
     if (operation == stream || operation == callback_stream || operation == lifecycle ||
-        operation == encoder_lifecycle || operation == encoder_dictionary ||
+        operation == encoder_lifecycle || operation == encoder_dictionary || operation == params ||
         operation == dictionary || operation == synchronize) {
         tracking = 1;
         batch(1, &elapsed);

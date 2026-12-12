@@ -363,3 +363,97 @@ unsafe fn allocate_buffers(s: *mut Stream, p: *mut State) -> bool {
 
 mod history;
 mod stream;
+
+// SAFETY: Requires exclusive access to the stream's live pending buffer.
+// Only previously uninitialized bytes within the allocation are zeroed.
+unsafe fn extend_overlay(state: &mut State, needed: usize) -> usize {
+    let old = state.initialized as usize;
+    let len = old.max(needed.min(state.pending_buf_size as usize));
+    if len > old {
+        // SAFETY: The prefix grows monotonically up to the allocation size.
+        unsafe {
+            state.pending_buf.add(old).write_bytes(0, len - old);
+        }
+        state.initialized = len as c_ulong;
+    }
+    len
+}
+
+// SAFETY: Unique zlib.h export. The caller lends an initialized stream or null.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn deflatePrime(s: *mut Stream, bits: c_int, value: c_int) -> c_int {
+    // SAFETY: Check ownership before accessing the encoder.
+    let Some(state) = (unsafe { checked(s) }) else {
+        return STREAM_ERROR;
+    };
+    let start = state.pending as usize;
+    let e = &mut state.encoder;
+    if !(0..=16).contains(&bits)
+        || state.pending_out + 2 > e.sym_offset
+        || state.pending_out + start + (e.bi_valid + bits) as usize / 8
+            > state.pending_buf_size as usize
+    {
+        return -5;
+    }
+    let mut bytes = [0; 2];
+    let n = e.prime(&mut bytes, bits as u16, value as u16);
+    // SAFETY: The capacity check covers the newly exposed bytes, even
+    // for a nonzero output cursor. C writes relative to the buffer base.
+    unsafe {
+        extend_overlay(state, state.pending_out + start + n);
+        ptr::copy_nonoverlapping(bytes.as_ptr(), state.pending_buf.add(start), n);
+    }
+    state.pending += n as c_ulong;
+    OK
+}
+
+// SAFETY: Unique zlib.h export. When changing algorithms, the caller
+// supplies valid input and output as for deflate with Z_BLOCK.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn deflateParams(s: *mut Stream, level: c_int, strategy: c_int) -> c_int {
+    // SAFETY: Validate ownership before examining the previous settings.
+    let Some(mut state) = (unsafe { checked(s) }) else {
+        return STREAM_ERROR;
+    };
+    let level = if level == -1 { 6 } else { level };
+    if !(0..=9).contains(&level) || !(0..=4).contains(&strategy) {
+        return STREAM_ERROR;
+    }
+    if state.last_flush != -2 && state.encoder.changes_algorithm(level, strategy) {
+        // SAFETY: End the private borrow before flushing and reacquire
+        // it afterwards. The caller retains the stream throughout.
+        unsafe {
+            if stream::deflate(s, 5) == STREAM_ERROR {
+                return STREAM_ERROR;
+            }
+            let Some(after) = checked(s) else {
+                return STREAM_ERROR;
+            };
+            state = after;
+            let e = &state.encoder;
+            if (*s).avail_in != 0
+                || (e.strstart + e.lookahead) as core::ffi::c_long != e.block_start
+            {
+                return -5;
+            }
+        }
+    }
+    if state.encoder.level != level {
+        if state.encoder.level == 0 && state.encoder.matches != 0 {
+            // SAFETY: Borrow the initialized prefixes and the full hash
+            // table held by this stream to apply deferred window slides.
+            let (e, mut h) = unsafe { history::history(state, 0) };
+            if e.matches == 1 {
+                h.slide_hash();
+                e.slid = 1;
+            } else {
+                h.head.fill(0);
+                e.slid = 0;
+            }
+            e.matches = 0;
+        }
+        state.encoder.set_level(level);
+    }
+    state.encoder.strategy = strategy;
+    OK
+}

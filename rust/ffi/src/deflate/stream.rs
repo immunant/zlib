@@ -448,7 +448,6 @@ pub(super) unsafe extern "C" fn deflate(s: *mut Stream, flush: c_int) -> c_int {
         // Fixed coding costs at most 31 bits per token, so the overlay also
         // fits the selected encoding. Reserve slack for framing and alignment.
         let capacity = state.pending_buf_size as usize;
-        let old = state.initialized as usize;
         let e = &state.encoder;
         let input = ((*s).avail_in as usize).min(capacity);
         let needed = if !state.header.is_null() && state.status < BUSY {
@@ -458,11 +457,7 @@ pub(super) unsafe extern "C" fn deflate(s: *mut Stream, flush: c_int) -> c_int {
         } else {
             e.sym_offset + e.sym_next as usize + 3 * (input + e.lookahead as usize) + 64
         };
-        let len = old.max(needed.min(capacity));
-        if len > old {
-            state.pending_buf.add(old).write_bytes(0, len - old);
-            state.initialized = len as c_ulong;
-        }
+        let len = extend_overlay(state, needed);
         let buf = slice::from_raw_parts_mut(state.pending_buf, len);
         Driver { state, buf, s }.run(flush)
     }
