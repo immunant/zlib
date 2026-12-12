@@ -69,7 +69,8 @@ int main(void) {
     VERIFY_LOADED(deflate);
     assert(deflatePrime(NULL,1,1)==Z_STREAM_ERROR);
     assert(deflateParams(NULL,1,1)==Z_STREAM_ERROR);
-    unsigned r=1;
+    const char *value_seed = getenv("ZLIB_TEST_SEED");
+    unsigned r = value_seed ? strtoul(value_seed, NULL, 10) : 1;
     for (unsigned i=0;i<sizeof(data);i++) {
         r=r*1664525U+1013904223U;
         data[i]=i%407<152 ? r>>24 : i%53;

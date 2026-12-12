@@ -110,6 +110,8 @@ int main(void) {
     step(&s, Z_BLOCK, 17);
     step(&s, Z_FINISH, 17);
     CALL(deflateEnd(&s));
+    const char *value_seed = getenv("ZLIB_TEST_SEED");
+    seed = value_seed ? strtoul(value_seed, NULL, 10) : 1;
     memset(name, 'n', sizeof(name)-1);
     memset(comment, 'c', sizeof(comment)-1);
     for (unsigned i=0; i<sizeof(data); i++) {

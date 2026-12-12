@@ -1,5 +1,6 @@
 """Verify exported Linux ABI and replay a reference-linked C client."""
 
+import argparse
 import os
 import io
 from functools import cache
@@ -70,6 +71,10 @@ IMPLEMENTED = {
     "deflateUsed",
     "deflateBound_z",
     "deflateBound",
+    "compress",
+    "compress2",
+    "compress_z",
+    "compress2_z",
     "compressBound_z",
     "compressBound",
 }
@@ -136,12 +141,12 @@ def compile_client(name):
 
 
 @cache
-def inflate_cases():
+def inflate_cases(seed):
     env = dict(
         os.environ, LD_LIBRARY_PATH=str(REF), TEST_LIBRARY=str(REF / "libz.so.1")
     )
     streams = io.BytesIO(subprocess.check_output([compile_client("streams")], env=env))
-    rng = random.Random(1)
+    rng = random.Random(seed)
     cases = bytearray()
     count = 0
 
@@ -209,15 +214,16 @@ def inflate_cases():
     return cases
 
 
-def replay(name, candidate=OUT):
+def replay(name, candidate=OUT, seed=1):
     client = compile_client(name)
-    cases = inflate_cases() if name in ("inflate", "back", "uncompress") else None
+    cases = inflate_cases(seed) if name in ("inflate", "back", "uncompress") else None
     logs = []
     for variant, directory in (("reference", REF), ("rust", candidate)):
         env = dict(
             os.environ,
             LD_LIBRARY_PATH=str(directory),
             TEST_LIBRARY=str(directory / "libz.so.1"),
+            ZLIB_TEST_SEED=str(seed),
         )
         logs.append(TEST / f"{name}.{variant}")
         with logs[-1].open("wb") as f:
@@ -229,6 +235,7 @@ def replay(name, candidate=OUT):
         "deflate_history",
         "deflate_stream",
         "deflate_params",
+        "compress",
     ):
         print(f"{name}: {logs[0].stat().st_size} identical bytes of trace and output")
     else:
@@ -236,6 +243,7 @@ def replay(name, candidate=OUT):
 
 
 CLIENTS = (
+    "example",
     "checksums",
     "lifecycle",
     "inflate",
@@ -246,11 +254,29 @@ CLIENTS = (
     "deflate_history",
     "deflate_stream",
     "deflate_params",
+    "compress",
 )
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--seeds", type=int, default=1)
+    opts = parser.parse_args()
+    if opts.seeds < 1:
+        parser.error("--seeds must be positive")
     TEST.mkdir(parents=True, exist_ok=True)
     abi()
     for client in CLIENTS:
         replay(client)
+    for seed in range(2, opts.seeds + 1):
+        print(f"Differential seed {seed}", flush=True)
+        inflate_cases.cache_clear()
+        for client in (
+            "deflate_stream",
+            "deflate_params",
+            "compress",
+            "inflate",
+            "back",
+            "uncompress",
+        ):
+            replay(client, seed=seed)

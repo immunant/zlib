@@ -36,8 +36,21 @@ coverage excludes test source files. Inspect the reported directory's
 Run `make -C zlib-cross-matrix commit` to compare compressed streams
 byte for byte and cross-decompress both outputs. Use `milestone` in place of `commit`
 for the 200-configuration corpus sample. The [benchmark](../bench/README.md)
-can run `--ops deflate inflate adler32 crc32` and the supplemental
-`--ops inflate-init inflate-dict inflate-sync inflate-back uncompress deflate-init deflate-dict` against the staged library.
+can exercise every implemented workload with
+
+```sh
+python3 -B bench/run.py --candidate build/rust/x86_64-unknown-linux-gnu/release/libz.so.1 \
+    --ops deflate inflate adler32 crc32 compress uncompress inflate-init \
+    inflate-dict inflate-sync inflate-back deflate-init deflate-dict deflate-params
+```
+
+Run `python3 rust/check.py --seeds 8` to repeat randomized compression and
+decompression comparisons with seeds 1 through 8. The runner stops on
+the first difference and leaves the failing seed's traces in place.
+It also runs the pinned example program with NO_GZCOMPRESS to omit gzip
+file operations while those APIs remain unavailable. The compress client
+checks all four one-shot entry points, including exact and short buffers,
+invalid levels and capacities above UINT_MAX.
 
 The deflate_stream client compares per-call output, return codes, stream
 fields, pending bytes, bit counts and allocator events for deterministic

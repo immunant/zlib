@@ -91,6 +91,7 @@ def cases(worker, ref, files, ops, scratch):
     for path in files:
         for encode, decode, levels in [
             ("deflate", "inflate", (0, 1, 6, 9)),
+            ("compress", None, (0, 1, 6, 9)),
             ("deflate-raw", "inflate-back", (0, 1, 6, 9)),
             ("gzwrite", "gzread", (6,)),
             ("adler32", None, (0,)),
@@ -260,6 +261,7 @@ def main():
         nargs="+",
         choices=(
             *OPS,
+            "compress",
             "uncompress",
             "deflate-init",
             "deflate-dict",
@@ -326,6 +328,10 @@ def main():
                 ]
             elif args[0] == "inflate-dict":
                 batch = 6000
+            elif args[0] == "compress":
+                variants = 4 if args[1] == "6" else 2
+                count = settings["batches"][name.replace("/compress/", "/deflate/")]
+                batch = variants * math.ceil(count / variants)
             elif args[0] == "uncompress":
                 # Each complete cycle exercises all four entry points.
                 count = settings["batches"][name.replace("/uncompress/", "/inflate/")]

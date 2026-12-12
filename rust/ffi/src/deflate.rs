@@ -362,6 +362,7 @@ unsafe fn allocate_buffers(s: *mut Stream, p: *mut State) -> bool {
 }
 
 mod history;
+mod one_shot;
 mod stream;
 
 // SAFETY: Requires exclusive access to the stream's live pending buffer.

@@ -126,3 +126,8 @@ then processes four quarters of each file at levels 1, 6 (filtered), 0
 and 6. The worker supplies up to 32 KiB of input per call and enough
 output space for each parameter change. It checks the complete output
 and uses each file's level 6 deflate batch count.
+
+Use `--ops compress` to benchmark the one-shot compressor at levels
+0, 1, 6 and 9. Each batch cycles through compress2 and compress2_z,
+plus compress and compress_z at level 6. Round the corresponding deflate
+batch count up to a complete cycle. These APIs use internal allocation.
