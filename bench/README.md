@@ -101,3 +101,9 @@ uncompress_z and uncompress2_z with an exact-size destination. Use the same
 pinned zlib streams as inflate, rounding each batch up to a multiple of four
 to give every API the same weight. All four use internal allocation with
 no caller-supplied allocator.
+
+The supplemental `--ops deflate-init` exercises the encoder lifecycle
+at memory levels 1 through 9, cycling through raw, zlib and gzip wrappers.
+The worker checks bounds, pending bits, tuning, header registration and
+both reset operations, then ends the stream. Batch counts in run.py come
+from C calibration on this machine, targeting 10 ms per memory level.

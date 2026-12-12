@@ -39,6 +39,16 @@ static void *resolve(const char *name) {
 DECLARE(deflateInit2_);
 DECLARE(deflate);
 DECLARE(deflateEnd);
+DECLARE(deflateReset);
+DECLARE(deflateResetKeep);
+DECLARE(deflateBound_z);
+DECLARE(deflateBound);
+DECLARE(deflatePending);
+DECLARE(deflateUsed);
+DECLARE(deflateTune);
+DECLARE(deflateSetHeader);
+DECLARE(compressBound_z);
+DECLARE(compressBound);
 DECLARE(inflateInit2_);
 DECLARE(inflate);
 DECLARE(inflateEnd);
@@ -96,6 +106,38 @@ static int level, writing, tracking;
 static int fd = -1;
 static __typeof__(&adler32) checksum;
 static size_t (*operation)(void);
+
+static size_t encoder_lifecycle(void) {
+    z_stream s = {0};
+    gz_header h = {0};
+    if (tracking) {
+        s.zalloc = track_alloc;
+        s.zfree = track_free;
+    }
+    int bits = level % 3 == 0 ? 31 : level % 3 == 1 ? -15 : 15;
+    CHECK(fn_deflateInit2_(&s, 6, Z_DEFLATED, bits, level, Z_DEFAULT_STRATEGY,
+                           ZLIB_VERSION, sizeof(s)) == Z_OK);
+    if (bits == 31) {
+        h.name = (Bytef *)"data";
+        h.hcrc = 1;
+        CHECK(fn_deflateSetHeader(&s, &h) == Z_OK);
+    }
+    unsigned pending;
+    int valid, used;
+    CHECK(fn_deflateTune(&s, 4, 5, 16, 8) == Z_OK);
+    CHECK(fn_deflatePending(&s, &pending, &valid) == Z_OK);
+    CHECK(fn_deflateUsed(&s, &used) == Z_OK);
+    CHECK(!pending && !valid && !used);
+    size_t result[] = {
+        fn_deflateBound_z(&s, CHUNK), fn_deflateBound(&s, CHUNK),
+        fn_compressBound_z(CHUNK), fn_compressBound(CHUNK)
+    };
+    CHECK(fn_deflateResetKeep(&s) == Z_OK);
+    CHECK(fn_deflateReset(&s) == Z_OK);
+    CHECK(fn_deflateEnd(&s) == Z_OK && !s.state);
+    memcpy(output, result, sizeof(result));
+    return sizeof(result);
+}
 
 static size_t lifecycle(void) {
     z_stream s = {0};
@@ -324,14 +366,28 @@ int main(int argc, char **argv) {
     CHECK(library);
     const char *op = argv[2];
     level = atoi(argv[3]);
-    if (strcmp(op, "inflate-init"))
+    if (strcmp(op, "inflate-init") && strcmp(op, "deflate-init"))
         input = read_file(argv[4], &input_len);
     if (argc == 6)
         expected = read_file(argv[5], &expected_len);
     capacity = input_len + expected_len + 2 * CHUNK;
     output = malloc(capacity);
     CHECK(output);
-    if (!strcmp(op, "inflate-init")) {
+    if (!strcmp(op, "deflate-init")) {
+        operation = encoder_lifecycle;
+        LOAD(deflateInit2_);
+        LOAD(deflateResetKeep);
+        LOAD(deflateReset);
+        LOAD(deflateEnd);
+        LOAD(deflateSetHeader);
+        LOAD(deflateTune);
+        LOAD(deflatePending);
+        LOAD(deflateUsed);
+        LOAD(deflateBound);
+        LOAD(deflateBound_z);
+        LOAD(compressBound);
+        LOAD(compressBound_z);
+    } else if (!strcmp(op, "inflate-init")) {
         operation = lifecycle;
         LOAD(inflateInit2_);
         LOAD(inflateReset);
@@ -411,7 +467,7 @@ int main(int argc, char **argv) {
     }
     long rss = peak_kib();
     if (operation == stream || operation == callback_stream || operation == lifecycle ||
-        operation == dictionary || operation == synchronize) {
+        operation == encoder_lifecycle || operation == dictionary || operation == synchronize) {
         tracking = 1;
         batch(1, &elapsed);
         CHECK(!live);

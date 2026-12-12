@@ -51,20 +51,21 @@ class Harness(unittest.TestCase):
                 count += 1
         self.assertEqual(count, 12)
 
-    def test_partial_decompression_workloads(self):
+    def test_supplemental_workloads(self):
         ops = [
             "uncompress",
             "inflate-back",
             "inflate-sync",
             "inflate-dict",
             "inflate-init",
+            "deflate-init",
         ]
         cases = list(
             run.cases(
                 self.worker, self.library, [run.CORPUS / "fields.c"], ops, self.path
             )
         )
-        self.assertEqual(len(cases), 21)
+        self.assertEqual(len(cases), 30)
         for name, args in cases:
             with self.subTest(name=name):
                 record = run.measure(

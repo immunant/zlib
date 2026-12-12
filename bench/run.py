@@ -73,6 +73,16 @@ def reference():
 
 
 def cases(worker, ref, files, ops, scratch):
+    if "deflate-init" in ops:
+        for memory in range(1, 10):
+            args = [
+                "deflate-init",
+                str(memory),
+                "-",
+                scratch / f"deflate-init.{memory}",
+            ]
+            subprocess.run([worker, ref, *args, "prepare"], check=True)
+            yield f"deflate-init/{memory}", args
     if "inflate-init" in ops:
         for bits in (*range(8, 16), -15, 31, 47):
             args = ["inflate-init", str(bits), "-", scratch / f"inflate-init.{bits}"]
@@ -165,6 +175,7 @@ def measure(worker, libs, args, count, settings):
             in (
                 "deflate",
                 "inflate",
+                "deflate-init",
                 "inflate-init",
                 "inflate-dict",
                 "inflate-sync",
@@ -246,6 +257,7 @@ def main():
         choices=(
             *OPS,
             "uncompress",
+            "deflate-init",
             "inflate-init",
             "inflate-dict",
             "inflate-sync",
@@ -294,7 +306,11 @@ def main():
                 settings["batches"][name] = calibrate(
                     [worker, ref, *args], settings["target_ns"]
                 )
-            if args[0] == "inflate-init":
+            if args[0] == "deflate-init":
+                # C-only calibration for memory levels 1 through 9.
+                counts = (44782, 47278, 2565, 2241, 1886, 1596, 1110, 753, 871)
+                batch = counts[int(args[1]) - 1]
+            elif args[0] == "inflate-init":
                 batch = 320_000
             elif args[0] == "inflate-dict":
                 batch = 6000

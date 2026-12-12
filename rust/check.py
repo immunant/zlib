@@ -53,6 +53,19 @@ IMPLEMENTED = {
     "uncompress_z",
     "uncompress2_z",
     "inflate",
+    "deflateInit_",
+    "deflateInit2_",
+    "deflateResetKeep",
+    "deflateReset",
+    "deflateEnd",
+    "deflateSetHeader",
+    "deflateTune",
+    "deflatePending",
+    "deflateUsed",
+    "deflateBound_z",
+    "deflateBound",
+    "compressBound_z",
+    "compressBound",
 }
 
 
@@ -212,7 +225,7 @@ def replay(name, candidate=OUT):
         print(f"{name}: {len(logs[0].read_bytes().splitlines())} identical trace lines")
 
 
-CLIENTS = ("checksums", "lifecycle", "inflate", "sync", "back", "uncompress")
+CLIENTS = ("checksums", "lifecycle", "inflate", "sync", "back", "uncompress", "encoder")
 
 
 if __name__ == "__main__":

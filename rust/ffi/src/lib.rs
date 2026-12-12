@@ -184,6 +184,7 @@ pub extern "C" fn crc32_combine64(first: c_ulong, second: c_ulong, len: i64) -> 
     crc::combine(first as u32, second as u32, crc::operator(len)).into()
 }
 
+mod deflate;
 mod inflate;
 mod stream;
 
