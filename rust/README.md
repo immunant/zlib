@@ -33,11 +33,19 @@ against a separately instrumented library with Rust unit tests. Production
 coverage excludes test source files. Inspect the reported directory's
 `lines.txt` for each unsafe block and `coverage.json` for exact counts.
 
-Run `make -C zlib-cross-matrix commit MODE=inflate` to decompress C
-streams using both implementations. Use `milestone` in place of `commit`
+Run `make -C zlib-cross-matrix commit` to compare compressed streams
+byte for byte and cross-decompress both outputs. Use `milestone` in place of `commit`
 for the 200-configuration corpus sample. The [benchmark](../bench/README.md)
-can run `--ops inflate adler32 crc32` and the supplemental
-`--ops inflate-init inflate-dict inflate-sync inflate-back uncompress` against the staged library.
+can run `--ops deflate inflate adler32 crc32` and the supplemental
+`--ops inflate-init inflate-dict inflate-sync inflate-back uncompress deflate-init deflate-dict` against the staged library.
+
+The deflate_stream client compares per-call output, return codes, stream
+fields, pending bytes, bit counts and allocator events for deterministic
+inputs, including tiny writes, flush changes, midstream copies and custom
+gzip headers. The level-zero path can write directly to caller storage.
+Other levels share a buffer between symbols and pending output. The
+initialized prefix grows on demand, so custom allocators may return
+uninitialized memory.
 
 The differential inflate client replays pinned C streams, input mutations,
 truncations, random bytes and public test vectors from infcover.c. It also

@@ -28,7 +28,7 @@ struct State {
     w_bits: u32,
     w_mask: u32,
     window: *mut u8,
-    window_size: c_ulong,
+    initialized: c_ulong,
     prev: *mut u16,
     head: *mut u16,
     encoder: Encoder,
@@ -76,7 +76,6 @@ unsafe fn reset(state: &mut State, keep: bool) {
         (*s).data_type = 2;
         (*s).adler = c_ulong::from(state.wrap != 2);
         if !keep {
-            state.window_size = (2 * state.w_size).into();
             state.head.write_bytes(0, state.encoder.hash_size as usize);
         }
     }
@@ -363,3 +362,4 @@ unsafe fn allocate_buffers(s: *mut Stream, p: *mut State) -> bool {
 }
 
 mod history;
+mod stream;

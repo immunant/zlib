@@ -1,6 +1,7 @@
 //! Encoder state and size calculations adapted from deflate.h, deflate.c,
 //! trees.c and compress.c. The C allocator observes the entire state size.
 use core::ffi::{c_long, c_ulong};
+pub mod encode;
 pub mod history;
 mod trees;
 

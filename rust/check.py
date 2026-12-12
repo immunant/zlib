@@ -53,6 +53,7 @@ IMPLEMENTED = {
     "uncompress_z",
     "uncompress2_z",
     "inflate",
+    "deflate",
     "deflateInit_",
     "deflateCopy",
     "deflateSetDictionary",
@@ -222,7 +223,7 @@ def replay(name, candidate=OUT):
                 [client], env=env, input=cases, stdout=f, check=True, timeout=60
             )
     subprocess.run(["cmp", *logs], check=True)
-    if cases is not None or name == "deflate_history":
+    if cases is not None or name in ("deflate_history", "deflate_stream"):
         print(f"{name}: {logs[0].stat().st_size} identical bytes of trace and output")
     else:
         print(f"{name}: {len(logs[0].read_bytes().splitlines())} identical trace lines")
@@ -237,6 +238,7 @@ CLIENTS = (
     "uncompress",
     "encoder",
     "deflate_history",
+    "deflate_stream",
 )
 
 

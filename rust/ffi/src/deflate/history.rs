@@ -134,18 +134,13 @@ unsafe extern "C" fn deflateCopy(dest: *mut Stream, source: *mut Stream) -> c_in
         ptr::copy_nonoverlapping(state.window, (*p).window, high);
         ptr::copy_nonoverlapping(state.prev, (*p).prev, high.min(state.w_size as usize));
         ptr::copy_nonoverlapping(state.head, (*p).head, state.encoder.hash_size as usize);
-        let start = state.pending_out;
-        ptr::copy_nonoverlapping(
-            state.pending_buf.add(start),
-            (*p).pending_buf.add(start),
-            state.pending as usize,
-        );
-        let sym = state.encoder.sym_offset;
-        ptr::copy_nonoverlapping(
-            state.pending_buf.add(sym),
-            (*p).pending_buf.add(sym),
-            state.encoder.sym_next as usize,
-        );
+        if state.initialized != 0 {
+            ptr::copy_nonoverlapping(
+                state.pending_buf,
+                (*p).pending_buf,
+                state.initialized as usize,
+            );
+        }
     }
     OK
 }
