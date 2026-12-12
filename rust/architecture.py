@@ -1,40 +1,100 @@
-"""Check the core boundary and inventory production Rust source."""
-import re
-import subprocess
+"""Check dependency direction, source boundaries and production Rust counts."""
+
 import json
 from pathlib import Path
+import re
+import subprocess
 
 ROOT = Path(__file__).resolve().parent
+FORBIDDEN = re.compile(
+    r"\*\s*(?:const|mut)\b|&\s*raw\s+(?:const|mut)\b"
+    r"|\b(?:as_ptr|as_mut_ptr|addr_of|addr_of_mut|NonNull|ptr)\b"
+    r'|\bextern\s*(?:"|\{|fn\b)'
+    r"|\b(?:libc|zlib_ffi|z_stream(?:_s)?|z_streamp|gzFile(?:_s)?"
+    r"|gz_header(?:_s)?|gz_headerp|GzHeader|Stream)\b"
+)
+EXPORT = re.compile(r'extern\s+"C"\s+fn\s+(\w+)\s*\(')
 
 
-def check():
-    metadata = json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--format-version", "1", "--offline"], cwd=ROOT))
-    packages = {p["name"]: p for p in metadata["packages"]}
+def dependencies(metadata):
+    packages = {p["id"]: p["name"] for p in metadata["packages"]}
     nodes = {n["id"]: n["dependencies"] for n in metadata["resolve"]["nodes"]}
-    todo = [packages["zlib-core"]["id"]]
+    core = next(k for k in metadata["workspace_members"] if packages[k] == "zlib-core")
+    todo = [core]
     seen = set()
     while todo:
         key = todo.pop()
         if key in seen:
             continue
         seen.add(key)
+        if packages[key] in ("libc", "zlib-ffi"):
+            raise ValueError(f"Forbidden core dependency {packages[key]}")
         todo.extend(nodes[key])
-    for name, package in packages.items():
-        if (name == "libc" or name.startswith("zlib-ffi")) and package["id"] in seen:
-            raise ValueError(f"Forbidden core dependency {name}")
-    if "#![forbid(unsafe_code)]" not in (ROOT / "core/src/lib.rs").read_text().splitlines():
+
+
+def code(source):
+    # Keep line numbers for diagnostics, including across block comments.
+    return re.sub(
+        r"//[^\n]*|/\*.*?\*/",
+        lambda match: " " + "\n" * match[0].count("\n"),
+        source,
+        flags=re.S,
+    )
+
+
+def check_core(path, source):
+    body = code(source)
+    if path.name == "lib.rs" and "#![forbid(unsafe_code)]" not in body.splitlines():
         raise ValueError("Missing unsafe code prohibition")
-    forbidden = re.compile(r'\*\s*(?:const|mut)\b|\bextern\s*(?:"|\{)|\b(?:libc|z_stream|gzFile_s|gz_header|GzHeader|Stream)\b')
+    if hit := FORBIDDEN.search(body):
+        line = body.count("\n", 0, hit.start()) + 1
+        raise ValueError(f"{path}:{line} contains {hit.group()}")
+
+
+def check_calls(path, source, exports):
+    # Public aliases and internal sessions must share private Rust adapters.
+    # Codec constructors share names with C symbols. Include module paths.
+    body = re.sub(r"\bfn\s+\w+\s*\(", "(", code(source))
+    for hit in re.finditer(r"(?<![.\w])((?:\w+\s*::\s*)*)(\w+)\s*\(", body):
+        if re.search(r"\bCodec\s*::\s*$", hit[1]):
+            continue
+        if hit[2] in exports:
+            line = body.count("\n", 0, hit.start()) + 1
+            raise ValueError(f"{path}:{line} calls exported {hit[2]}")
+
+
+def check():
+    dependencies(
+        json.loads(
+            subprocess.check_output(
+                ["cargo", "metadata", "--locked", "--format-version", "1", "--offline"],
+                cwd=ROOT,
+            )
+        )
+    )
+    sources = {
+        path: path.read_text()
+        for crate in ("core", "ffi")
+        for path in sorted((ROOT / crate / "src").rglob("*.rs"))
+    }
+    exports = {
+        name
+        for path, source in sources.items()
+        if path.name != "tests.rs" and path.is_relative_to(ROOT / "ffi")
+        for name in EXPORT.findall(code(source))
+    }
     for crate in ("core", "ffi"):
         lines = blocks = 0
-        for path in sorted((ROOT / crate / "src").rglob("*.rs")):
-            source = path.read_text()
-            if path.name != "tests.rs":
-                lines += len(source.splitlines())
-                blocks += source.count("unsafe {")
-            if crate == "core" and (hit := forbidden.search(re.sub(r"//.*", "", source))):
-                raise ValueError(f"{path} contains {hit.group()}")
+        for path, source in sources.items():
+            if not path.is_relative_to(ROOT / crate):
+                continue
+            if crate == "core":
+                check_core(path, source)
+            if path.name == "tests.rs":
+                continue
+            check_calls(path, source, exports)
+            lines += len(source.splitlines())
+            blocks += len(re.findall(r"\bunsafe\s*\{", code(source)))
         print(f"{crate} {lines} lines, {blocks} unsafe blocks")
 
 

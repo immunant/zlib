@@ -41,5 +41,18 @@ Simulated files cover failed allocations, stalled output, pushback,
 seeking and transparent reads. Four seeds and both sampled matrices
 passed (build/refactor6*.log). The 22 gzip cases averaged 0.89968×
 runtime with RSS up to 1.04422×. Preliminary expanded coverage measured
-97.01% lines and 91.38% branches. Next finish lifecycle and allocation
-policy, audit FFI, then repeat the complete acceptance suite.
+97.01% lines and 91.38% branches.
+
+The boundary audit covers all native adapters. Core owns setup,
+rollback and codec control. Aliases share private adapters. The new
+scanner tests pass. The revised build passed both sampled matrices,
+27 Rust tests and 64 differential seeds. Coverage reached 97.14%
+lines, 91.38% branches, 95/95 APIs and 182/182 applicable unsafe blocks.
+The full matrix passed with 39,600 identical pairs and all 475,200
+decompressions (build/boundary-*.log). The main release matched the
+tested library byte for byte. All 328 workloads averaged 0.75218× C,
+with peak RSS at most 1.04737×. Table and block tests also passed.
+The runtime ratio rose 0.75% from baseline. Paired checks show a
+slowdown in Adler-32 despite an identical compiled checksum body.
+Next verify the paired-column checksum optimization on the full suite
+and publish final measurements.

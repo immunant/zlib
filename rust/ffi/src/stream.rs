@@ -102,8 +102,58 @@ pub unsafe fn release(s: *mut Stream, address: *mut c_void) {
     unsafe { ((*s).zfree.unwrap())((*s).opaque, address) }
 }
 
-pub(crate) use zlib_core::one_shot::Codec;
-use zlib_core::one_shot::{Available, Session};
+// SAFETY: A new stream must have its allocator fields initialized.
+// These adapters bind the safe session interface to private storage.
+pub unsafe fn start_codec(s: *mut Stream, codec: Codec) -> i32 {
+    // SAFETY: Stream stays at its final address until end_codec.
+    unsafe {
+        match codec {
+            Codec::Encode {
+                level,
+                bits,
+                strategy,
+            } => crate::deflate::start(s, level, 8, bits, 8, strategy),
+            Codec::Decode { bits } => crate::inflate::start(s, bits),
+        }
+    }
+}
+
+// SAFETY: The stream owns a live codec of the specified direction.
+// Both ranges must cover the advertised counts through the call.
+pub unsafe fn step_codec(
+    stream: &mut Stream,
+    mode: Direction,
+    input: *const u8,
+    output: *mut u8,
+    available: &mut Available,
+    flush: i32,
+) -> i32 {
+    stream.next_in = input;
+    stream.next_out = output;
+    stream.avail_in = available.input;
+    stream.avail_out = available.output;
+    // SAFETY: Stream is exclusive and its owner pointer is refreshed on entry.
+    let rc = unsafe {
+        match mode {
+            Direction::Read => crate::inflate::step(stream, flush),
+            Direction::Write => crate::deflate::step(stream, flush),
+        }
+    };
+    available.input = stream.avail_in;
+    available.output = stream.avail_out;
+    rc
+}
+
+// SAFETY: Consume the live codec once with its original allocator.
+pub unsafe fn end_codec(s: *mut Stream, mode: Direction) {
+    // SAFETY: The direction identifies the attached record type.
+    unsafe {
+        match mode {
+            Direction::Read => crate::inflate::end(s),
+            Direction::Write => crate::deflate::end(s),
+        };
+    }
+}
 
 // SAFETY: The supplied ranges are valid for their advertised lengths.
 // Construct and drive the adapter here so it cannot escape the buffer loan.
@@ -116,57 +166,116 @@ pub(crate) unsafe fn run(
 ) -> Result<zlib_core::one_shot::Outcome, i32> {
     struct Local {
         stream: Stream,
-        encoding: bool,
+        src: *const u8,
+        dst: *mut u8,
     }
-    impl Session for Local {
+    impl Session<usize> for Local {
         fn start(&mut self, codec: Codec) -> i32 {
-            self.encoding = matches!(codec, Codec::Encode { .. });
-            // SAFETY: The local stream has initialized allocator fields
-            // and remains at a stable address through end.
+            // SAFETY: The local stream is initialized and stationary.
+            unsafe { start_codec(&raw mut self.stream, codec) }
+        }
+        fn step(
+            &mut self,
+            mode: Direction,
+            input: usize,
+            output: usize,
+            available: &mut Available,
+            flush: i32,
+        ) -> i32 {
+            // SAFETY: The one-shot driver bounds each chunk by the caller ranges.
             unsafe {
-                match codec {
-                    Codec::Encode {
-                        level,
-                        bits,
-                        strategy,
-                    } => crate::deflate::start(&raw mut self.stream, level, 8, bits, 8, strategy),
-                    Codec::Decode { bits } => crate::inflate::start(&raw mut self.stream, bits),
-                }
+                step_codec(
+                    &mut self.stream,
+                    mode,
+                    self.src.wrapping_add(input),
+                    self.dst.wrapping_add(output),
+                    available,
+                    flush,
+                )
             }
         }
-        fn step(&mut self, available: &mut Available, flush: i32) -> i32 {
-            self.stream.avail_in = available.input;
-            self.stream.avail_out = available.output;
-            // SAFETY: Core bounds each chunk by the remaining caller ranges.
-            let rc = unsafe {
-                if self.encoding {
-                    crate::deflate::step(&raw mut self.stream, flush)
-                } else {
-                    crate::inflate::step(&raw mut self.stream, flush)
-                }
-            };
-            available.input = self.stream.avail_in;
-            available.output = self.stream.avail_out;
-            rc
-        }
-        fn end(&mut self) {
+        fn end(&mut self, mode: Direction) {
             // SAFETY: Core ends each successfully started session once.
-            unsafe {
-                if self.encoding {
-                    crate::deflate::end(&raw mut self.stream);
-                } else {
-                    crate::inflate::end(&raw mut self.stream);
-                }
-            }
+            unsafe { end_codec(&raw mut self.stream, mode) }
         }
     }
-    let mut local = Local {
-        stream: Stream {
-            next_in: src,
-            next_out: dst,
-            ..Stream::default()
+    codec.run(
+        &mut Local {
+            stream: Stream::default(),
+            src,
+            dst,
         },
-        encoding: false,
-    };
-    codec.run(&mut local, len, capacity)
+        len,
+        capacity,
+    )
+}
+
+// SAFETY: Requires exclusive access to initialized allocator fields and
+// a setup function that attaches the zeroable record before use.
+pub unsafe fn create_state<T>(s: *mut Stream, setup: impl FnOnce(*mut T) -> i32) -> i32 {
+    // SAFETY: The C allocator supplies aligned, exclusive storage. Callers
+    // use only records whose all-zero bit pattern is valid.
+    unsafe {
+        create(
+            size_of::<T>() as u32,
+            |n, size| ptr::NonNull::new(allocate(s, n, size).cast::<T>()),
+            |record| {
+                let p = record.as_ptr();
+                p.write_bytes(0, 1);
+                (*s).state = p.cast();
+                setup(p)
+            },
+            |record| {
+                release(s, record.as_ptr().cast());
+                (*s).state = ptr::null_mut();
+            },
+        )
+    }
+}
+
+// SAFETY: Publish reset results to the live owner. The stream's other
+// fields, including next_in and next_out, may be uninitialized.
+pub unsafe fn publish_reset(s: *mut Stream, reset: Reset) {
+    // SAFETY: The owner lends each result field for writing.
+    unsafe {
+        (*s).total_in = 0;
+        (*s).total_out = 0;
+        (*s).msg = ptr::null();
+        (*s).data_type = reset.kind;
+        if let Some(check) = reset.check {
+            (*s).adler = check.into();
+        }
+    }
+}
+
+pub struct Bytes {
+    data: *const u8,
+    len: u32,
+}
+
+impl Bytes {
+    // SAFETY: Only pass a readable range live through the entire dictionary
+    // operation. Null is allowed only for an empty dictionary.
+    pub unsafe fn new(data: *const u8, len: u32) -> Self {
+        Self { data, len }
+    }
+}
+
+impl Dictionary for Bytes {
+    fn len(&self) -> u32 {
+        self.len
+    }
+    fn range(&self, offset: usize, n: usize) -> &[u8] {
+        if n == 0 {
+            return &[];
+        }
+        assert!(
+            n <= isize::MAX as usize
+                && offset <= self.len as usize
+                && n <= self.len as usize - offset
+        );
+        // SAFETY: The bounds check covers the requested portion of the
+        // readable range. The borrow ends before the caller regains ownership.
+        unsafe { core::slice::from_raw_parts(self.data.wrapping_add(offset), n) }
+    }
 }

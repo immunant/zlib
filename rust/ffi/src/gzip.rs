@@ -5,10 +5,7 @@ use core::{
     ptr,
 };
 use native::Native;
-use zlib_core::gzip::{
-    Options,
-    file::{File as Driver, *},
-};
+use zlib_core::gzip::file::{File as Driver, *};
 mod native;
 mod read;
 mod write;
@@ -71,7 +68,7 @@ impl File {
             next: self.x.next.addr().wrapping_sub(self.data.output.addr()),
             input: s.next_in.addr().wrapping_sub(self.data.input.addr()),
             output: s.next_out.addr().wrapping_sub(self.data.output.addr()),
-            available: zlib_core::one_shot::Available {
+            available: Available {
                 input: s.avail_in,
                 output: s.avail_out,
             },
@@ -115,132 +112,124 @@ unsafe fn open(path: *const c_char, fd: i32, mode: *const c_char, wide: bool) ->
     if path.is_null() || mode.is_null() {
         return ptr::null_mut();
     }
-    // SAFETY: The checked strings are terminated. All File fields accept
-    // zero, including nullable C callbacks. The copied path is owned until
-    // close. Release both allocations on failure, retaining the caller fd.
+    // SAFETY: The caller lends both terminated strings. The opener
+    // supplies distinct malloc records and releases them on failed attach.
     unsafe {
-        let p = libc::malloc(size_of::<File>()).cast::<File>();
-        if p.is_null() {
-            return p;
-        }
-        let Some(options) = Options::parse(CStr::from_ptr(mode).to_bytes()) else {
-            libc::free(p.cast());
-            return ptr::null_mut();
-        };
-        p.write_bytes(0, 1);
-        let f = &mut *p;
-
-        f.state = State::new(&options);
-        let len = if wide {
-            #[cfg(windows)]
-            {
-                libc::wcstombs(ptr::null_mut(), path.cast(), 0)
-            }
-            #[cfg(not(windows))]
-            {
-                unreachable!()
-            }
-        } else {
-            CStr::from_ptr(path).to_bytes().len()
-        };
-        if len >= isize::MAX as usize {
-            libc::free(p.cast());
-            return ptr::null_mut();
-        }
-        f.data.path = libc::malloc(len + 1).cast();
-        if f.data.path.is_null() {
-            libc::free(p.cast());
-            return ptr::null_mut();
-        }
-        if wide {
-            #[cfg(windows)]
-            {
-                if libc::wcstombs(f.data.path, path.cast(), len + 1) != len {
-                    libc::free(f.data.path.cast());
-                    libc::free(p.cast());
-                    return ptr::null_mut();
-                }
-                *f.data.path.add(len) = 0;
-            }
-        } else {
-            ptr::copy_nonoverlapping(path, f.data.path, len + 1);
-        }
-        let mut flags = if f.state.mode == Mode::Read {
-            libc::O_RDONLY
-        } else {
-            libc::O_WRONLY
-                | libc::O_CREAT
-                | (if options.exclusive { libc::O_EXCL } else { 0 })
-                | (if options.access == zlib_core::gzip::Access::Append {
-                    libc::O_APPEND
-                } else {
-                    libc::O_TRUNC
-                })
-        };
-        #[cfg(unix)]
-        {
-            if options.nonblocking {
-                flags |= libc::O_NONBLOCK;
-            }
-            if options.cloexec {
-                flags |= libc::O_CLOEXEC;
-            }
-        }
-        #[cfg(target_os = "linux")]
-        {
-            flags |= libc::O_LARGEFILE;
-        }
-        #[cfg(windows)]
-        {
-            flags |= libc::O_BINARY;
-        }
-        f.data.fd = if fd == -1 {
-            #[cfg(windows)]
-            {
+        zlib_core::gzip::file::open(
+            CStr::from_ptr(mode).to_bytes(),
+            size_of::<File>(),
+            |size| ptr::NonNull::new(libc::malloc(size)),
+            || {
                 if wide {
-                    libc::wopen(path.cast(), flags, 0o600 as c_int)
+                    #[cfg(windows)]
+                    {
+                        libc::wcstombs(ptr::null_mut(), path.cast(), 0)
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        unreachable!()
+                    }
                 } else {
-                    libc::open(path, flags, 0o666 as c_int)
+                    CStr::from_ptr(path).to_bytes().len()
                 }
-            }
-            #[cfg(not(windows))]
-            {
-                libc::open(path, flags, 0o666 as c_int)
-            }
-        } else {
-            #[cfg(unix)]
-            {
-                if options.nonblocking {
-                    libc::fcntl(
-                        fd,
-                        libc::F_SETFL,
-                        libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK,
-                    );
-                }
-                if options.cloexec {
-                    libc::fcntl(
-                        fd,
-                        libc::F_SETFD,
-                        libc::fcntl(fd, libc::F_GETFD) | libc::O_CLOEXEC,
-                    );
-                }
-            }
-            fd
-        };
-        if f.data.fd == -1 {
-            libc::free(f.data.path.cast());
-            libc::free(p.cast());
-            return ptr::null_mut();
-        }
-
-        f.state.opened(
-            options.access,
-            &mut Native {
-                data: &mut f.data,
-                caller: ptr::null_mut(),
             },
-        );
-        p
+            |record, name, len, options| {
+                let p = record.as_ptr().cast::<File>();
+                // All fields accept zero, including the initial enum values.
+                p.write_bytes(0, 1);
+                let f = &mut *p;
+                f.state = State::new(options);
+                f.data.path = name.as_ptr().cast();
+                if wide {
+                    #[cfg(windows)]
+                    {
+                        if libc::wcstombs(f.data.path, path.cast(), len + 1) != len {
+                            return false;
+                        }
+                        *f.data.path.add(len) = 0;
+                    }
+                } else {
+                    ptr::copy_nonoverlapping(path, f.data.path, len + 1);
+                }
+                let mut flags = if f.state.mode == Mode::Read {
+                    libc::O_RDONLY
+                } else {
+                    libc::O_WRONLY
+                        | libc::O_CREAT
+                        | (if options.exclusive { libc::O_EXCL } else { 0 })
+                        | (if options.access == zlib_core::gzip::Access::Append {
+                            libc::O_APPEND
+                        } else {
+                            libc::O_TRUNC
+                        })
+                };
+                #[cfg(unix)]
+                {
+                    if options.nonblocking {
+                        flags |= libc::O_NONBLOCK;
+                    }
+                    if options.cloexec {
+                        flags |= libc::O_CLOEXEC;
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    flags |= libc::O_LARGEFILE;
+                }
+                #[cfg(windows)]
+                {
+                    flags |= libc::O_BINARY;
+                }
+                f.data.fd = if fd == -1 {
+                    #[cfg(windows)]
+                    {
+                        if wide {
+                            libc::wopen(path.cast(), flags, 0o600 as c_int)
+                        } else {
+                            libc::open(path, flags, 0o666 as c_int)
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        libc::open(path, flags, 0o666 as c_int)
+                    }
+                } else {
+                    #[cfg(unix)]
+                    {
+                        if options.nonblocking {
+                            libc::fcntl(
+                                fd,
+                                libc::F_SETFL,
+                                libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK,
+                            );
+                        }
+                        if options.cloexec {
+                            libc::fcntl(
+                                fd,
+                                libc::F_SETFD,
+                                libc::fcntl(fd, libc::F_GETFD) | libc::O_CLOEXEC,
+                            );
+                        }
+                    }
+                    fd
+                };
+
+                if f.data.fd == -1 {
+                    return false;
+                }
+                f.state.opened(
+                    options.access,
+                    &mut Native {
+                        data: &mut f.data,
+                        caller: ptr::null_mut(),
+                    },
+                );
+
+                true
+            },
+            |address| libc::free(address.as_ptr()),
+        )
+        .map_or(ptr::null_mut(), |p| p.as_ptr().cast())
     }
 }
 
@@ -268,7 +257,7 @@ unsafe extern "C" fn gzdopen(fd: c_int, mode: *const c_char) -> *mut File {
     // SAFETY: The temporary allocation holds "<fd:", a signed decimal
     // int, '>' and NUL. open copies the path before the allocation is freed.
     unsafe {
-        let len = 7 + 3 * size_of::<c_int>();
+        let len = descriptor_size(size_of::<c_int>());
         let path = libc::malloc(len).cast::<c_char>();
         if path.is_null() {
             return ptr::null_mut();
@@ -297,6 +286,10 @@ extern "C" fn gzrewind(file: Option<&mut File>) -> c_int {
 // SAFETY: Unique zlib.h export with a nullable, exclusive handle.
 #[unsafe(no_mangle)]
 extern "C" fn gzseek64(file: Option<&mut File>, offset: i64, whence: c_int) -> i64 {
+    seek_file(file, offset, whence)
+}
+
+fn seek_file(file: Option<&mut File>, offset: i64, whence: c_int) -> i64 {
     let origin = match whence {
         libc::SEEK_SET => Origin::Start,
         libc::SEEK_CUR => Origin::Current,
@@ -312,12 +305,16 @@ extern "C" fn gzseek64(file: Option<&mut File>, offset: i64, whence: c_int) -> i
 // SAFETY: Unique zlib.h export with a nullable, exclusive handle.
 #[unsafe(no_mangle)]
 extern "C" fn gzseek(file: Option<&mut File>, offset: Offset, whence: c_int) -> Offset {
-    Offset::try_from(gzseek64(file, offset.into(), whence)).unwrap_or(-1)
+    Offset::try_from(seek_file(file, offset.into(), whence)).unwrap_or(-1)
 }
 
 // SAFETY: Unique zlib.h export with a nullable handle.
 #[unsafe(no_mangle)]
 extern "C" fn gztell64(file: Option<&File>) -> i64 {
+    tell_file(file)
+}
+
+fn tell_file(file: Option<&File>) -> i64 {
     file.map_or(-1, |f| f.state.tell(f.x.pos))
 }
 
@@ -325,12 +322,16 @@ extern "C" fn gztell64(file: Option<&File>) -> i64 {
 // SAFETY: Unique zlib.h export with a nullable handle.
 #[unsafe(no_mangle)]
 extern "C" fn gztell(file: Option<&File>) -> Offset {
-    Offset::try_from(gztell64(file)).unwrap_or(-1)
+    Offset::try_from(tell_file(file)).unwrap_or(-1)
 }
 
 // SAFETY: Unique zlib.h export with a nullable handle.
 #[unsafe(no_mangle)]
 extern "C" fn gzoffset64(file: Option<&File>) -> i64 {
+    file_offset(file)
+}
+
+fn file_offset(file: Option<&File>) -> i64 {
     let Some(f) = file else {
         return -1;
     };
@@ -343,7 +344,7 @@ extern "C" fn gzoffset64(file: Option<&File>) -> i64 {
 // SAFETY: Unique zlib.h export with a nullable handle.
 #[unsafe(no_mangle)]
 extern "C" fn gzoffset(file: Option<&File>) -> Offset {
-    Offset::try_from(gzoffset64(file)).unwrap_or(-1)
+    Offset::try_from(file_offset(file)).unwrap_or(-1)
 }
 
 // SAFETY: Unique zlib.h export with a nullable handle.

@@ -31,6 +31,10 @@ unsafe extern "C" fn gzfread(
 // SAFETY: Unique zlib.h symbol with a nullable exclusive handle.
 #[unsafe(no_mangle)]
 extern "C" fn gzgetc(file: Option<&mut File>) -> c_int {
+    get_byte(file)
+}
+
+fn get_byte(file: Option<&mut File>) -> c_int {
     let mut byte = 0;
     // SAFETY: The fallback destination covers one byte and stays live through get.
     file.map_or(-1, |f| unsafe { f.call(&raw mut byte, |d| d.get()) })
@@ -39,7 +43,7 @@ extern "C" fn gzgetc(file: Option<&mut File>) -> c_int {
 // SAFETY: Unique historical alias with the same handle contract.
 #[unsafe(no_mangle)]
 extern "C" fn gzgetc_(file: Option<&mut File>) -> c_int {
-    gzgetc(file)
+    get_byte(file)
 }
 
 // SAFETY: Unique zlib.h symbol with a nullable exclusive handle.

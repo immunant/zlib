@@ -11,6 +11,18 @@ unsafe extern "C" fn compress2_z(
     len: usize,
     level: c_int,
 ) -> c_int {
+    // SAFETY: The private adapter accepts the same caller ranges.
+    unsafe { encode(dest, dest_len, source, len, level) }
+}
+
+// SAFETY: Requires the storage contract of compress2_z.
+unsafe fn encode(
+    dest: *mut u8,
+    dest_len: *mut usize,
+    source: *const u8,
+    len: usize,
+    level: c_int,
+) -> c_int {
     if (len != 0 && source.is_null()) || dest_len.is_null() {
         return STREAM_ERROR;
     }
@@ -23,11 +35,7 @@ unsafe extern "C" fn compress2_z(
     unsafe {
         *dest_len = 0;
     }
-    let codec = Codec::Encode {
-        level,
-        bits: 15,
-        strategy: 0,
-    };
+    let codec = Codec::compress(level);
     // SAFETY: The checked caller ranges remain live throughout the session.
     let outcome = match unsafe { run(codec, source, len, dest, capacity) } {
         Ok(result) => result,
@@ -50,6 +58,18 @@ unsafe extern "C" fn compress2(
     len: c_ulong,
     level: c_int,
 ) -> c_int {
+    // SAFETY: The private adapter accepts the same caller ranges.
+    unsafe { encode_long(dest, dest_len, source, len, level) }
+}
+
+// SAFETY: Requires the storage contract of compress2.
+unsafe fn encode_long(
+    dest: *mut u8,
+    dest_len: *mut c_ulong,
+    source: *const u8,
+    len: c_ulong,
+    level: c_int,
+) -> c_int {
     if dest_len.is_null() {
         return STREAM_ERROR;
     }
@@ -57,7 +77,7 @@ unsafe extern "C" fn compress2(
     // and the output count cannot exceed that original bound.
     unsafe {
         let mut got = *dest_len as usize;
-        let rc = compress2_z(dest, &mut got, source, len as usize, level);
+        let rc = encode(dest, &mut got, source, len as usize, level);
         *dest_len = got as c_ulong;
         rc
     }
@@ -72,7 +92,7 @@ unsafe extern "C" fn compress_z(
     len: usize,
 ) -> c_int {
     // SAFETY: Forward the caller buffers unchanged at the default level.
-    unsafe { compress2_z(dest, dest_len, source, len, -1) }
+    unsafe { encode(dest, dest_len, source, len, -1) }
 }
 
 // SAFETY: Unique zlib.h export with the buffer contract of compress2.
@@ -84,5 +104,5 @@ unsafe extern "C" fn compress(
     len: c_ulong,
 ) -> c_int {
     // SAFETY: Forward the caller buffers unchanged at the default level.
-    unsafe { compress2(dest, dest_len, source, len, -1) }
+    unsafe { encode_long(dest, dest_len, source, len, -1) }
 }

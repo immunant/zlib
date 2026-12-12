@@ -1,7 +1,6 @@
 //! Native descriptor, memory and codec access for one file operation.
 use super::*;
 use crate::{deflate, inflate};
-use zlib_core::one_shot::Available;
 
 // The caller range is lent only during File::call. The embedded stream
 // never moves while live. Both buffers are exclusive malloc allocations.
@@ -155,11 +154,7 @@ impl Memory for Native<'_> {
             };
             let path = CStr::from_ptr(self.data.path).to_bytes();
             let msg = text.to_bytes_with_nul();
-            let Some(size) = path
-                .len()
-                .checked_add(msg.len() + 2)
-                .filter(|&n| n <= isize::MAX as usize)
-            else {
+            let Some(size) = message_size(path.len(), msg.len()) else {
                 return false;
             };
             let p = libc::malloc(size).cast::<u8>();
@@ -175,42 +170,10 @@ impl Memory for Native<'_> {
     }
 }
 
-impl Codecs for Native<'_> {
-    fn start(&mut self, codec: Codec) -> bool {
-        // SAFETY: The embedded stream has initialized allocator fields and
-        // its final address. Only core initialization attaches a codec.
-        let s = &raw mut self.data.stream;
-        let rc = unsafe {
-            match codec {
-                Codec::Encode {
-                    level,
-                    bits,
-                    strategy,
-                } => deflate::start(s, level, 8, bits, 8, strategy),
-                Codec::Decode { bits } => inflate::start(s, bits),
-            }
-        };
-        rc == OK
-    }
-    fn reset(&mut self, mode: Mode) {
-        // SAFETY: Core selects the live codec at the start of a member.
-        let s = &raw mut self.data.stream;
-        unsafe {
-            match mode {
-                Mode::Read => inflate::restart(s),
-                Mode::Write => deflate::restart(s),
-            };
-        }
-    }
-    fn end(&mut self, mode: Mode) {
-        // SAFETY: Close transfers the initialized codec once to its allocator.
-        let s = &raw mut self.data.stream;
-        unsafe {
-            match mode {
-                Mode::Read => inflate::end(s),
-                Mode::Write => deflate::end(s),
-            };
-        }
+impl Session<Address> for Native<'_> {
+    fn start(&mut self, codec: Codec) -> i32 {
+        // SAFETY: The embedded stream has its final address and initialized callbacks.
+        unsafe { start_codec(&raw mut self.data.stream, codec) }
     }
     fn step(
         &mut self,
@@ -220,22 +183,26 @@ impl Codecs for Native<'_> {
         available: &mut Available,
         flush: i32,
     ) -> i32 {
-        self.data.stream.next_in = self.address(input);
-        self.data.stream.next_out = self.address(output);
-        self.data.stream.avail_in = available.input;
-        self.data.stream.avail_out = available.output;
+        let (src, dst) = (self.address(input), self.address(output));
+        // SAFETY: Core selects live ranges and bounds the advertised lengths.
+        unsafe { step_codec(&mut self.data.stream, mode, src, dst, available, flush) }
+    }
+    fn end(&mut self, mode: Mode) {
+        // SAFETY: Close transfers the attached codec to its original allocator.
+        unsafe { end_codec(&raw mut self.data.stream, mode) }
+    }
+}
+
+impl Codecs for Native<'_> {
+    fn reset(&mut self, mode: Mode) {
+        // SAFETY: Core selects the live codec at the start of a member.
         let s = &raw mut self.data.stream;
-        // SAFETY: Driver supplies disjoint readable and writable ranges
-        // for the selected codec. They remain lent for this call.
-        let rc = unsafe {
+        unsafe {
             match mode {
-                Mode::Read => inflate::step(s, flush),
-                Mode::Write => deflate::step(s, flush),
-            }
-        };
-        available.input = self.data.stream.avail_in;
-        available.output = self.data.stream.avail_out;
-        rc
+                Mode::Read => inflate::restart(s),
+                Mode::Write => deflate::restart(s),
+            };
+        }
     }
     fn params(&mut self, level: i32, strategy: i32, output: Address, room: &mut u32) {
         self.data.stream.next_in = ptr::null();

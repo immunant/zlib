@@ -36,5 +36,100 @@ pub fn release_all<T, const N: usize>(regions: [Option<T>; N], free: impl FnMut(
     regions.into_iter().rev().flatten().for_each(free);
 }
 
+/// Allocation of the stream record precedes decoder option validation.
+/// Initialization owns the record on success, rollback owns it on error.
+pub fn create<T: Copy>(
+    size: u32,
+    allocate: impl FnOnce(u32, u32) -> Option<T>,
+    initialize: impl FnOnce(T) -> i32,
+    rollback: impl FnOnce(T),
+) -> i32 {
+    let Some(state) = allocate(1, size) else {
+        return MEM_ERROR;
+    };
+    let status = initialize(state);
+    if status != OK {
+        rollback(state);
+    }
+    status
+}
+
+#[derive(Clone, Copy)]
+pub enum Codec {
+    Encode {
+        level: i32,
+        bits: i32,
+        strategy: i32,
+    },
+    Decode {
+        bits: i32,
+    },
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Available {
+    pub input: u32,
+    pub output: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Direction {
+    Read,
+    Write,
+}
+
+impl Codec {
+    pub fn direction(self) -> Direction {
+        match self {
+            Self::Encode { .. } => Direction::Write,
+            Self::Decode { .. } => Direction::Read,
+        }
+    }
+}
+
+/// One-shot operations use offsets, files also select the backing region.
+/// Both drive the same codec and report the remaining capacity after a step.
+pub trait Session<P> {
+    fn start(&mut self, codec: Codec) -> i32;
+    fn step(
+        &mut self,
+        mode: Direction,
+        input: P,
+        output: P,
+        available: &mut Available,
+        flush: i32,
+    ) -> i32;
+    fn end(&mut self, mode: Direction);
+}
+
+pub struct Reset {
+    pub check: Option<u32>,
+    pub kind: i32,
+}
+
+/// A dictionary can exceed the largest addressable Rust slice on 32-bit
+/// systems. Read only bounded segments and keep the final window.
+pub trait Dictionary {
+    fn len(&self) -> u32;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    fn range(&self, offset: usize, n: usize) -> &[u8];
+    fn suffix(&self, width: u32) -> &[u8] {
+        let n = self.len().min(width);
+        self.range((self.len() - n) as usize, n as usize)
+    }
+    fn id(&self, mut seed: u32) -> u32 {
+        let mut start = 0;
+        while start < self.len() as usize {
+            let n = (self.len() as usize - start).min(isize::MAX as usize);
+            seed = crate::adler::update(seed, self.range(start, n));
+            start += n;
+        }
+        seed
+    }
+}
+
 #[cfg(test)]
 mod tests;

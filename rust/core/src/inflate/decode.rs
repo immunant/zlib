@@ -1,13 +1,10 @@
 //! Streaming DEFLATE state machine adapted from inflate.c.
 use super::{
-    Code, Inflate, Mode,
+    Code, Inflate, Mode, Slot,
     tables::{self, Alphabet, FIXED},
 };
 use crate::{adler, crc};
-use core::{
-    ffi::{CStr, c_ulong},
-    mem::MaybeUninit,
-};
+use core::ffi::{CStr, c_ulong};
 
 const ORDER: [usize; 19] = [
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
@@ -18,7 +15,7 @@ pub enum Header<'a> {
     NotGzip,
     Text(i32),
     Time(u32),
-    Os(u32),
+    Os(u8, u8),
     ExtraLength(u32),
     Absent(Mode),
     Field(Mode, u32, &'a [u8]),
@@ -35,9 +32,9 @@ pub struct Progress {
     pub fast_exit: Option<(usize, usize)>,
 }
 
-fn write(dst: &mut [MaybeUninit<u8>], src: &[u8]) {
+fn write(dst: &mut [impl Slot], src: &[u8]) {
     for (slot, &byte) in dst.iter_mut().zip(src) {
-        slot.write(byte);
+        slot.store(byte);
     }
 }
 
@@ -46,7 +43,7 @@ fn write(dst: &mut [MaybeUninit<u8>], src: &[u8]) {
 #[inline]
 fn copy_match<const BACK: bool>(
     state: &Inflate,
-    out: &mut [MaybeUninit<u8>],
+    out: &mut [impl Slot],
     mut pos: usize,
     mut distance: usize,
     mut len: usize,
@@ -302,7 +299,7 @@ impl Inflate {
                 }
                 Os => {
                     need!(16);
-                    header(Header::Os(self.hold as u32));
+                    header(Header::Os(self.hold as u8, (self.hold >> 8) as u8));
                     self.header_word(2);
                     self.mode = Exlen;
                 }
@@ -391,7 +388,7 @@ impl Inflate {
     pub fn decode<const BACK: bool>(
         &mut self,
         input: &[u8],
-        output: &mut [MaybeUninit<u8>],
+        output: &mut [impl Slot],
         window: &[u8],
         flush: i32,
         mut p: Progress,
@@ -652,7 +649,7 @@ impl Inflate {
                     let Some(slot) = output.get_mut(p.written) else {
                         break;
                     };
-                    slot.write(self.length as u8);
+                    slot.store(self.length as u8);
                     p.written += 1;
                     self.mode = Len;
                 }
@@ -691,7 +688,7 @@ impl Inflate {
     fn fast<const BACK: bool>(
         &mut self,
         input: &[u8],
-        output: &mut [MaybeUninit<u8>],
+        output: &mut [impl Slot],
         window: &[u8],
         p: &mut Progress,
     ) {
@@ -727,7 +724,7 @@ impl Inflate {
             let mut consumed = 0;
             let code = lookup(lens, lmask, &mut hold, &mut consumed);
             if code.op == 0 {
-                output[pos].write(code.val as u8);
+                output[pos].store(code.val as u8);
                 pos += 1;
             } else if code.op & 16 != 0 {
                 let extra = code.op & 15;
@@ -795,4 +792,18 @@ impl Inflate {
             self.back = -1;
         }
     }
+}
+
+/// Extra fields count down, while name and comment count up. Intersect
+/// the current field chunk with the capacity registered by the caller.
+pub fn field_range(mode: Mode, n: u32, total: u32, max: u32, len: usize) -> Option<(usize, usize)> {
+    let index = if mode == Mode::Extra {
+        total.wrapping_sub(n)
+    } else {
+        n
+    };
+    if index >= max {
+        return None;
+    }
+    Some((index as usize, len.min((max - index) as usize)))
 }

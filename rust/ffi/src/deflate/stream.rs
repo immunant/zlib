@@ -6,10 +6,24 @@ use core::slice;
 // by the number of bytes just read or written and never retains a slice.
 struct Cursors {
     src: *const u8,
+    header: *mut GzHeader,
     dst: *mut u8,
 }
 
 impl Buffers for Cursors {
+    fn string_byte(&self, comment: bool, index: usize) -> u8 {
+        // SAFETY: The driver requests bytes through the first NUL only
+        // for a present string in the registered, live gzip header.
+        unsafe {
+            let p = if comment {
+                (*self.header).comment
+            } else {
+                (*self.header).name
+            };
+            *p.wrapping_add(index)
+        }
+    }
+
     fn input(&self, n: usize) -> &[u8] {
         if n == 0 {
             return &[];
@@ -49,8 +63,6 @@ unsafe fn header<'a>(h: *mut GzHeader) -> Option<Header<'a>> {
     }
     // SAFETY: Only present fields are read. The wire length uses 16 bits.
     unsafe {
-        let string =
-            |p: *mut u8| (!p.is_null()).then(|| CStr::from_ptr(p.cast()).to_bytes_with_nul());
         Some(Header {
             text: (*h).text != 0,
             hcrc: (*h).hcrc != 0,
@@ -58,8 +70,8 @@ unsafe fn header<'a>(h: *mut GzHeader) -> Option<Header<'a>> {
             os: (*h).os as u8,
             extra: (!(*h).extra.is_null())
                 .then(|| slice::from_raw_parts((*h).extra, (*h).extra_len as u16 as usize)),
-            name: string((*h).name),
-            comment: string((*h).comment),
+            name: !(*h).name.is_null(),
+            comment: !(*h).comment.is_null(),
         })
     }
 }
@@ -80,18 +92,20 @@ pub(crate) unsafe fn step(s: *mut Stream, flush: c_int) -> c_int {
         let Some(state) = checked(s) else {
             return STREAM_ERROR;
         };
-        let valid = !(*s).next_out.is_null() && ((*s).avail_in == 0 || !(*s).next_in.is_null());
-        if let Err((rc, publish)) = validate(state.status, flush, valid, (*s).avail_out) {
+        if let Err((rc, publish)) = validate(state.control.status, flush, || {
+            let valid = !(*s).next_out.is_null() && ((*s).avail_in == 0 || !(*s).next_in.is_null());
+            (valid, (*s).avail_out)
+        }) {
             if publish {
-                (*s).msg = crate::zError(rc);
+                (*s).msg = message(rc).as_ptr();
             }
             return rc;
         }
         let needed = state.encoder.overlay(
-            state.pending_buf_size as usize,
+            state.control.pending_buf_size as usize,
             (*s).avail_in,
             !state.header.is_null(),
-            state.status,
+            state.control.status,
         );
         let len = extend_overlay(state, needed);
         let buf = slice::from_raw_parts_mut(state.pending_buf, len);
@@ -102,16 +116,10 @@ pub(crate) unsafe fn step(s: *mut Stream, flush: c_int) -> c_int {
             buf,
             io: Cursors {
                 src: (*s).next_in,
+                header: state.header,
                 dst: (*s).next_out,
             },
-            status: state.status,
-            wrap: state.wrap,
-            last_flush: state.last_flush,
-            w_size: state.w_size,
-            w_bits: state.w_bits,
-            gzindex: state.gzindex,
-            pending: state.pending,
-            pending_out: state.pending_out,
+            control: &mut state.control,
             check: (*s).adler,
             total_in: (*s).total_in,
             data_type: (*s).data_type,
@@ -119,12 +127,6 @@ pub(crate) unsafe fn step(s: *mut Stream, flush: c_int) -> c_int {
             available: (*s).avail_in,
         };
         let rc = driver.run(flush, || header(state.header));
-        state.status = driver.status;
-        state.wrap = driver.wrap;
-        state.last_flush = driver.last_flush;
-        state.gzindex = driver.gzindex;
-        state.pending = driver.pending;
-        state.pending_out = driver.pending_out;
         (*s).adler = driver.check;
         (*s).total_in = driver.total_in;
         (*s).total_out = (*s)
@@ -136,7 +138,7 @@ pub(crate) unsafe fn step(s: *mut Stream, flush: c_int) -> c_int {
         (*s).next_in = driver.io.src;
         (*s).next_out = driver.io.dst;
         if rc < 0 {
-            (*s).msg = crate::zError(rc);
+            (*s).msg = message(rc).as_ptr();
         }
         rc
     }

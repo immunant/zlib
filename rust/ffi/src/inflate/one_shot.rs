@@ -11,6 +11,17 @@ unsafe extern "C" fn uncompress2_z(
     source: *const u8,
     source_len: *mut usize,
 ) -> c_int {
+    // SAFETY: The private adapter accepts the same caller ranges.
+    unsafe { decode(dest, dest_len, source, source_len) }
+}
+
+// SAFETY: Requires the storage contract of uncompress2_z.
+unsafe fn decode(
+    dest: *mut u8,
+    dest_len: *mut usize,
+    source: *const u8,
+    source_len: *mut usize,
+) -> c_int {
     if source_len.is_null() || dest_len.is_null() {
         return STREAM_ERROR;
     }
@@ -21,7 +32,7 @@ unsafe extern "C" fn uncompress2_z(
     }
     let mut dummy = 0;
     let dest = if dest.is_null() { &raw mut dummy } else { dest };
-    let codec = Codec::Decode { bits: 15 };
+    let codec = Codec::uncompress();
     // SAFETY: The checked caller ranges remain live throughout the session.
     let outcome = match unsafe { run(codec, source, len, dest, left) } {
         Ok(result) => result,
@@ -44,6 +55,17 @@ unsafe extern "C" fn uncompress2(
     source: *const u8,
     source_len: *mut c_ulong,
 ) -> c_int {
+    // SAFETY: The private adapter accepts the same caller ranges.
+    unsafe { decode_long(dest, dest_len, source, source_len) }
+}
+
+// SAFETY: Requires the storage contract of uncompress2.
+unsafe fn decode_long(
+    dest: *mut u8,
+    dest_len: *mut c_ulong,
+    source: *const u8,
+    source_len: *mut c_ulong,
+) -> c_int {
     if source_len.is_null() || dest_len.is_null() {
         return STREAM_ERROR;
     }
@@ -52,7 +74,7 @@ unsafe extern "C" fn uncompress2(
     unsafe {
         let mut got = *dest_len as usize;
         let mut used = *source_len as usize;
-        let rc = uncompress2_z(dest, &mut got, source, &mut used);
+        let rc = decode(dest, &mut got, source, &mut used);
         *source_len = used as c_ulong;
         *dest_len = got as c_ulong;
         rc
@@ -68,7 +90,7 @@ unsafe extern "C" fn uncompress_z(
     mut source_len: usize,
 ) -> c_int {
     // SAFETY: The local input length is writable for the call.
-    unsafe { uncompress2_z(dest, dest_len, source, &mut source_len) }
+    unsafe { decode(dest, dest_len, source, &mut source_len) }
 }
 
 // SAFETY: Unique zlib.h export. Caller supplies the uncompress2 buffers.
@@ -80,5 +102,5 @@ unsafe extern "C" fn uncompress(
     mut source_len: c_ulong,
 ) -> c_int {
     // SAFETY: The local input length is writable for the call.
-    unsafe { uncompress2(dest, dest_len, source, &mut source_len) }
+    unsafe { decode_long(dest, dest_len, source, &mut source_len) }
 }

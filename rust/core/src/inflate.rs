@@ -150,10 +150,10 @@ impl Inflate {
 impl Inflate {
     /// Append history without reading any uninitialized bytes in the window.
     /// Until the ring is full the valid prefix ends at wnext.
-    pub fn append_history(&mut self, window: &mut [core::mem::MaybeUninit<u8>], data: &[u8]) {
-        fn write(dest: &mut [core::mem::MaybeUninit<u8>], src: &[u8]) {
+    pub fn append_history(&mut self, window: &mut [impl Slot], data: &[u8]) {
+        fn write(dest: &mut [impl Slot], src: &[u8]) {
             for (slot, &byte) in dest.iter_mut().zip(src) {
-                slot.write(byte);
+                slot.store(byte);
             }
         }
         let size = window.len();
@@ -237,3 +237,19 @@ impl Inflate {
 mod tests;
 
 pub mod driver;
+
+/// Copy matches without ever reading a byte that has not been produced.
+/// Rust clients use initialized slices. Foreign ranges may start uninitialized.
+pub trait Slot: Copy {
+    fn store(&mut self, byte: u8);
+}
+impl Slot for u8 {
+    fn store(&mut self, byte: u8) {
+        *self = byte;
+    }
+}
+impl Slot for core::mem::MaybeUninit<u8> {
+    fn store(&mut self, byte: u8) {
+        self.write(byte);
+    }
+}

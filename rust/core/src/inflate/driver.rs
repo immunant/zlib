@@ -1,21 +1,22 @@
 //! Inflate call sequencing, including partial output and history allocation.
 use super::{
-    Inflate, Mode,
+    Inflate, Mode, Slot,
     decode::{Header, Progress},
 };
 use crate::stream::*;
-use core::mem::MaybeUninit;
 
 pub trait Buffers {
+    type Byte: Slot;
     fn input(&self, offset: usize) -> &[u8];
     /// Give the decoder the largest disjoint output prefix.
-    fn split(&mut self, offset: usize) -> (&[u8], &mut [MaybeUninit<u8>]);
+    fn split(&mut self, offset: usize) -> (&[u8], &mut [Self::Byte]);
     fn produced(&self, count: usize) -> &[u8];
 }
 
 pub trait Window {
+    type Byte: Slot;
     fn history(&self, have: usize) -> &[u8];
-    fn reserve(&mut self, size: u32) -> Option<&mut [MaybeUninit<u8>]>;
+    fn reserve(&mut self, size: u32) -> Option<&mut [Self::Byte]>;
 }
 
 pub enum Update<'a> {
@@ -135,8 +136,9 @@ impl Inflate {
 /// Callbacks retain the input buffer until the next pull. The output
 /// window doubles as match history and survives each push.
 pub trait Callbacks {
+    type Byte: Slot;
     fn pull(&mut self) -> Option<u32>;
-    fn buffers(&mut self, n: usize) -> (&[u8], &mut [MaybeUninit<u8>]);
+    fn buffers(&mut self, n: usize) -> (&[u8], &mut [Self::Byte]);
     fn advance(&mut self, progress: &Progress, available: u32);
     fn push(&mut self, count: u32) -> Option<bool>;
     fn finish(&mut self, remaining: u32);
@@ -209,5 +211,101 @@ impl Inflate {
         }
         io.finish(have);
         rc
+    }
+}
+
+impl Inflate {
+    pub fn reset_result(&self) -> Reset {
+        Reset {
+            kind: 0,
+            check: (self.wrap != 0).then_some((self.wrap & 1) as u32),
+        }
+    }
+    pub fn configure(&mut self, bits: i32, discard: impl FnOnce()) -> Result<Reset, i32> {
+        let (wrap, width) = super::window_config(bits).ok_or(STREAM_ERROR)?;
+        if self.wbits != width {
+            discard();
+        }
+        self.wbits = width;
+        self.wrap = wrap;
+        self.reset(false);
+        Ok(self.reset_result())
+    }
+    pub fn validate(&mut self, check: bool) {
+        if check && self.wrap != 0 {
+            self.wrap |= 4;
+        } else {
+            self.wrap &= !4;
+        }
+    }
+    pub fn undermine(&mut self) -> i32 {
+        self.sane = 1;
+        DATA_ERROR
+    }
+    pub fn sync_point(&self) -> bool {
+        self.mode == Mode::Stored && self.bits == 0
+    }
+    pub fn accepts_header(&self) -> bool {
+        self.wrap & 2 != 0
+    }
+
+    pub fn set_dictionary(&mut self, window: &mut impl Window, dict: &impl Dictionary) -> i32 {
+        if self.wrap != 0 && self.mode != Mode::Dict {
+            return STREAM_ERROR;
+        }
+        if self.mode == Mode::Dict && core::ffi::c_ulong::from(dict.id(1)) != self.check {
+            return DATA_ERROR;
+        }
+        let rc = self.update_window(window, dict.suffix(1 << self.wbits));
+        if rc == OK {
+            self.havedict = 1;
+        }
+        rc
+    }
+    pub fn dictionary(&self, window: &[u8], mut write: impl FnMut(usize, &[u8])) {
+        let (prefix, suffix) = window.split_at(self.wnext as usize);
+        if !suffix.is_empty() {
+            write(0, suffix);
+        }
+        if !prefix.is_empty() {
+            write(suffix.len(), prefix);
+        }
+    }
+
+    pub fn copy<T: Copy>(
+        &self,
+        size: u32,
+        has_window: bool,
+        mut alloc: impl FnMut(u32, u32) -> Option<T>,
+        free: impl FnOnce(T),
+        publish: impl FnOnce(T, Option<T>),
+    ) -> i32 {
+        let Some(record) = alloc(1, size) else {
+            return MEM_ERROR;
+        };
+        let window = if has_window {
+            let Some(window) = alloc(1 << self.wbits, 1) else {
+                free(record);
+                return MEM_ERROR;
+            };
+            Some(window)
+        } else {
+            None
+        };
+        publish(record, window);
+        OK
+    }
+}
+
+pub struct BackConfig(u32);
+impl BackConfig {
+    pub fn new(bits: i32) -> Option<Self> {
+        (8..=15).contains(&bits).then_some(Self(bits as u32))
+    }
+    pub fn configure(self, d: &mut Inflate) {
+        d.wbits = self.0;
+        d.wsize = 1 << self.0;
+        d.dmax = 32768;
+        d.sane = 1;
     }
 }

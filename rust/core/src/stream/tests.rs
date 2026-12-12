@@ -20,16 +20,26 @@ fn failed_requests_preserve_order_and_ownership() {
 
 #[test]
 fn chunking_and_finalization() {
-    use crate::one_shot::*;
     struct Simulated {
         calls: usize,
         ended: bool,
     }
-    impl Session for Simulated {
+    impl Session<usize> for Simulated {
         fn start(&mut self, _: Codec) -> i32 {
             OK
         }
-        fn step(&mut self, available: &mut Available, flush: i32) -> i32 {
+        fn step(
+            &mut self,
+            _: Direction,
+            input: usize,
+            output: usize,
+            available: &mut Available,
+            flush: i32,
+        ) -> i32 {
+            assert_eq!(
+                (input, output),
+                (self.calls * u32::MAX as usize, self.calls)
+            );
             self.calls += 1;
             if self.calls == 1 {
                 assert_eq!(available.input, u32::MAX);
@@ -50,7 +60,7 @@ fn chunking_and_finalization() {
                 END
             }
         }
-        fn end(&mut self) {
+        fn end(&mut self, _: Direction) {
             assert!(!self.ended);
             self.ended = true;
         }
@@ -71,4 +81,32 @@ fn chunking_and_finalization() {
     .unwrap();
     assert_eq!((result.status, result.read, result.written), (OK, len, 1));
     assert!(session.ended);
+}
+
+#[test]
+fn rollback_only_after_attaching_a_record() {
+    let mut released = false;
+    let status = create(
+        71,
+        |n, size| {
+            assert_eq!((n, size), (1, 71));
+            Some(42)
+        },
+        |_| STREAM_ERROR,
+        |p| {
+            assert_eq!(p, 42);
+            released = true;
+        },
+    );
+    assert_eq!(status, STREAM_ERROR);
+    assert!(released);
+    assert_eq!(
+        create(
+            71,
+            |_, _| None::<u8>,
+            |_| unreachable!(),
+            |_| unreachable!()
+        ),
+        MEM_ERROR
+    );
 }

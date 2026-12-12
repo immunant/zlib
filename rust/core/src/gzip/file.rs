@@ -1,10 +1,7 @@
 //! File policy. All ranges are offsets in private buffers or in the range
 //! supplied for this call. Only the private buffers survive a return.
 use super::{Access, Options};
-use crate::{
-    one_shot::{Available, Codec},
-    stream::*,
-};
+use crate::stream::*;
 use core::ffi::CStr;
 
 mod read;
@@ -21,12 +18,7 @@ pub enum Method {
     Gzip,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u32)]
-pub enum Mode {
-    Read,
-    Write,
-}
+pub use crate::stream::Direction as Mode;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Region {
@@ -97,18 +89,8 @@ pub trait Memory {
     fn message(&mut self, text: Message) -> bool;
 }
 
-pub trait Codecs {
-    fn start(&mut self, codec: Codec) -> bool;
+pub trait Codecs: Session<Address> {
     fn reset(&mut self, mode: Mode);
-    fn end(&mut self, mode: Mode);
-    fn step(
-        &mut self,
-        mode: Mode,
-        input: Address,
-        output: Address,
-        available: &mut Available,
-        flush: i32,
-    ) -> i32;
     fn params(&mut self, level: i32, strategy: i32, output: Address, room: &mut u32);
     fn diagnostic(&self) -> Option<&'static CStr>;
 }
@@ -333,7 +315,7 @@ impl<T: Device + Memory + Codecs> File<'_, T> {
             Mode::Read => {
                 let input = self.io.allocate(Region::Input, size);
                 let output = self.io.allocate(Region::Output, 2 * size);
-                input && output && self.io.start(Codec::Decode { bits: 31 })
+                input && output && self.io.start(Codec::Decode { bits: 31 }) == OK
             }
             Mode::Write => {
                 self.io.allocate(Region::Input, 2 * size)
@@ -343,7 +325,7 @@ impl<T: Device + Memory + Codecs> File<'_, T> {
                                 level: self.state.level,
                                 bits: 31,
                                 strategy: self.state.strategy,
-                            })))
+                            }) == OK))
             }
         };
         if !ok {
@@ -397,4 +379,40 @@ impl<T: Device + Memory + Codecs> File<'_, T> {
         }
         Some(rc)
     }
+}
+
+/// Acquire the handle before inspecting mode, then copy the display path.
+/// A caller-supplied descriptor transfers only on successful attachment.
+pub fn open<T: Copy>(
+    mode: &[u8],
+    record_size: usize,
+    mut allocate: impl FnMut(usize) -> Option<T>,
+    path_length: impl FnOnce() -> usize,
+    attach: impl FnOnce(T, T, usize, &Options) -> bool,
+    mut free: impl FnMut(T),
+) -> Option<T> {
+    let record = allocate(record_size)?;
+    let mut path = None;
+    let result = Options::parse(mode).and_then(|options| {
+        let len = path_length();
+        if len >= isize::MAX as usize {
+            return None;
+        }
+        path = allocate(len + 1);
+        attach(record, path?, len, &options).then_some(record)
+    });
+    if result.is_none() {
+        release_all([Some(record), path], &mut free);
+    }
+    result
+}
+
+pub fn message_size(path: usize, terminated_text: usize) -> Option<usize> {
+    path.checked_add(2)?
+        .checked_add(terminated_text)
+        .filter(|&n| n <= isize::MAX as usize)
+}
+
+pub fn descriptor_size(int_bytes: usize) -> usize {
+    7 + 3 * int_bytes
 }

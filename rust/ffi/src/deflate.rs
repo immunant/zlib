@@ -6,28 +6,18 @@ use zlib_core::deflate::{Config, Encoder, bound, tight_bound};
 
 use zlib_core::deflate::driver::*;
 
-// Match deflate_state through head, using a byte offset for pending_out.
-// Encoder contains the remainder, starting at ins_h.
+// Preserve the allocator-visible size of deflate_state. The old method,
+// mask and alignment slots no longer carry duplicate configuration.
 #[repr(C)]
 struct State {
     owner: *mut Stream,
-    status: i32,
     pending_buf: *mut u8,
-    pending_buf_size: c_ulong,
-    pending_out: usize,
-    pending: c_ulong,
-    wrap: i32,
     header: *mut GzHeader,
-    gzindex: c_ulong,
-    method: u8,
-    last_flush: i32,
-    w_size: u32,
-    w_bits: u32,
-    w_mask: u32,
     window: *mut u8,
-    initialized: c_ulong,
     prev: *mut u16,
     head: *mut u16,
+    control: Control,
+    _reserved: [u8; 8 + 2 * (size_of::<usize>() - size_of::<c_ulong>())],
     encoder: Encoder,
 }
 
@@ -41,7 +31,7 @@ unsafe fn checked<'a>(s: *mut Stream) -> Option<&'a mut State> {
             return None;
         }
         let p = (*s).state.cast::<State>();
-        if p.is_null() || (*p).owner != s || !valid_status((*p).status) {
+        if p.is_null() || (*p).owner != s || !valid_status((*p).control.status) {
             return None;
         }
         // Use the current caller borrow when accessing the embedded stream.
@@ -53,24 +43,13 @@ unsafe fn checked<'a>(s: *mut Stream) -> Option<&'a mut State> {
 // SAFETY: A fully allocated state has a writable owner and hash_size
 // exclusive head entries. A full reset initializes the entire hash table.
 unsafe fn reset(state: &mut State, keep: bool) {
-    state.pending = 0;
-    state.pending_out = 0;
-    state.wrap = state.wrap.abs();
-    state.status = if state.wrap == 2 { GZIP } else { INIT };
-    state.last_flush = -2;
-    state.encoder.reset(keep);
-    let s = state.owner;
-    // SAFETY: The owner and head are separate allocations from the state.
-    // Head may be uninitialized and is written without reading its contents.
+    // SAFETY: The head allocation accepts hash_size writes. The owner
+    // is disjoint from the state and receives the reset results.
     unsafe {
-        (*s).total_in = 0;
-        (*s).total_out = 0;
-        (*s).msg = ptr::null();
-        (*s).data_type = 2;
-        (*s).adler = c_ulong::from(state.wrap != 2);
-        if !keep {
-            state.head.write_bytes(0, state.encoder.hash_size as usize);
-        }
+        let result = state
+            .control
+            .reset(&mut state.encoder, keep, |n| state.head.write_bytes(0, n));
+        publish_reset(state.owner, result);
     }
 }
 
@@ -83,8 +62,14 @@ unsafe extern "C" fn deflateInit_(
     version: *const c_char,
     size: c_int,
 ) -> c_int {
-    // SAFETY: The same arguments are forwarded with the default options.
-    unsafe { deflateInit2_(s, level, 8, 15, 8, 0, version, size) }
+    // SAFETY: A non-null version is readable. Forward the default options
+    // to the same private initialization path after ABI validation.
+    unsafe {
+        if !compatible(version, size) {
+            return VERSION_ERROR;
+        }
+        start(s, level, 8, 15, 8, 0)
+    }
 }
 
 // SAFETY: Unique zlib.h export. Allocator callbacks must provide disjoint,
@@ -126,35 +111,19 @@ pub(crate) unsafe fn start(
     let Some(config) = Config::new(level, method, bits, memory, strategy) else {
         return STREAM_ERROR;
     };
-    // SAFETY: All-zero is valid for the integer and pointer fields of
-    // State. The callbacks receive the original factors, each product
-    // fits uInt and all four allocations are attempted even after failure.
+    // SAFETY: Zero is valid for every scalar and pointer field. The
+    // record is attached before buffer callbacks inspect the stream.
     unsafe {
-        let p = allocate(s, 1, size_of::<State>() as c_uint).cast::<State>();
-        if p.is_null() {
-            return MEM_ERROR;
-        }
-        p.write_bytes(0, 1);
-        (*s).state = p.cast();
-        (*p).owner = s;
-        (*p).status = INIT;
-        (*p).wrap = config.wrap;
-        (*p).method = 8;
-        (*p).w_bits = config.width;
-        let width = 1 << config.width;
-        (*p).w_size = width;
-        (*p).w_mask = width - 1;
-        (*p).encoder.configure(&config);
-        (*p).pending_buf_size = ((*p).encoder.lit_bufsize * 4).into();
-        if !allocate_buffers(s, p) {
-            (*p).status = FINISH;
-            (*s).msg = crate::zError(MEM_ERROR);
-            end(s);
-            return MEM_ERROR;
-        }
-        reset(&mut *p, false);
+        create_state(s, |p: *mut State| {
+            (*p).owner = s;
+            (*p).control.configure(&mut (*p).encoder, &config);
+            if let Err(rc) = allocate_buffers(s, p, false) {
+                return rc;
+            }
+            reset(&mut *p, false);
+            OK
+        })
     }
-    OK
 }
 
 // SAFETY: Unique zlib.h export. Caller lends an initialized stream or null.
@@ -205,20 +174,11 @@ pub(crate) unsafe fn end(s: *mut Stream) -> c_int {
         let Some(state) = checked(s) else {
             return STREAM_ERROR;
         };
-        let busy = state.status == BUSY;
-        release_all(
-            [
-                state.window.cast::<core::ffi::c_void>(),
-                state.prev.cast(),
-                state.head.cast(),
-                state.pending_buf.cast(),
-            ]
-            .map(ptr::NonNull::new),
-            |address| release(s, address.as_ptr()),
-        );
+        let rc = state.control.end_status();
+        free_buffers(s, state);
         release(s, (*s).state);
         (*s).state = ptr::null_mut();
-        if busy { DATA_ERROR } else { OK }
+        rc
     }
 }
 
@@ -230,7 +190,7 @@ unsafe extern "C" fn deflateSetHeader(s: *mut Stream, h: *mut GzHeader) -> c_int
     let Some(state) = (unsafe { checked(s) }) else {
         return STREAM_ERROR;
     };
-    if state.wrap != 2 {
+    if !state.control.header() {
         return STREAM_ERROR;
     }
     state.header = h;
@@ -250,11 +210,7 @@ unsafe extern "C" fn deflateTune(
     let Some(state) = (unsafe { checked(s) }) else {
         return STREAM_ERROR;
     };
-    let e = &mut state.encoder;
-    e.good_match = good as u32;
-    e.max_lazy_match = lazy as u32;
-    e.nice_match = nice;
-    e.max_chain_length = chain as u32;
+    state.encoder.tune(good, lazy, nice, chain);
     OK
 }
 
@@ -275,7 +231,7 @@ unsafe extern "C" fn deflatePending(
             *bits = state.encoder.bi_valid;
         }
         if !pending.is_null() {
-            *pending = state.pending as c_uint;
+            *pending = state.control.pending as c_uint;
         }
     }
     OK
@@ -300,12 +256,18 @@ unsafe extern "C" fn deflateUsed(s: *mut Stream, bits: *mut c_int) -> c_int {
 // gzip header has readable fields and NUL-terminated non-null strings.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn deflateBound_z(s: *mut Stream, len: usize) -> usize {
+    // SAFETY: The private adapter accepts the same caller ranges.
+    unsafe { stream_bound(s, len) }
+}
+
+// SAFETY: Requires the storage contract of deflateBound_z.
+unsafe fn stream_bound(s: *mut Stream, len: usize) -> usize {
     // SAFETY: The caller lends the stream and its live registered header.
     let Some(state) = (unsafe { checked(s) }) else {
         return bound(len, None, 0);
     };
     let e = &state.encoder;
-    let wrapper = e.wrapper_size(state.wrap, || {
+    let wrapper = e.wrapper_size(state.control.wrap, || {
         let h = state.header;
         if h.is_null() {
             return (None, 0, 0, false);
@@ -327,14 +289,18 @@ unsafe extern "C" fn deflateBound_z(s: *mut Stream, len: usize) -> usize {
             )
         }
     });
-    bound(len, Some((state.w_bits, e.hash_bits, e.level)), wrapper)
+    bound(
+        len,
+        Some((state.control.w_bits, e.hash_bits, e.level)),
+        wrapper,
+    )
 }
 
 // SAFETY: Unique zlib.h export. Same stream contract as deflateBound_z.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn deflateBound(s: *mut Stream, len: c_ulong) -> c_ulong {
     // SAFETY: The caller lends the stream through this query.
-    c_ulong::try_from(unsafe { deflateBound_z(s, len as usize) }).unwrap_or(c_ulong::MAX)
+    c_ulong::try_from(unsafe { stream_bound(s, len as usize) }).unwrap_or(c_ulong::MAX)
 }
 
 // SAFETY: Unique zlib.h export with the size_t signature and no pointers.
@@ -346,27 +312,52 @@ pub extern "C" fn compressBound_z(len: usize) -> usize {
 // SAFETY: Unique zlib.h export with the unsigned long signature.
 #[unsafe(no_mangle)]
 pub extern "C" fn compressBound(len: c_ulong) -> c_ulong {
-    c_ulong::try_from(compressBound_z(len as usize)).unwrap_or(c_ulong::MAX)
+    c_ulong::try_from(tight_bound(len as usize, 6)).unwrap_or(c_ulong::MAX)
+}
+
+// SAFETY: The stream owns all non-null buffers, including partial init.
+unsafe fn free_buffers(s: *mut Stream, state: &State) {
+    // SAFETY: Release each distinct allocation once via its original owner.
+    unsafe {
+        release_all(
+            [
+                state.window.cast::<core::ffi::c_void>(),
+                state.prev.cast(),
+                state.head.cast(),
+                state.pending_buf.cast(),
+            ]
+            .map(ptr::NonNull::new),
+            |address| release(s, address.as_ptr()),
+        );
+    }
 }
 
 // SAFETY: Called with a newly allocated, configured State. Its buffer
 // fields are either null or copied from the source during deflateCopy.
 // Overwrite all four before testing for failure so cleanup owns only new
 // buffers. Each callback may fail independently.
-unsafe fn allocate_buffers(s: *mut Stream, p: *mut State) -> bool {
-    // SAFETY: Init or copy has supplied valid configuration sizes and a
-    // live allocator. None of the products exceed uInt.
+unsafe fn allocate_buffers(s: *mut Stream, p: *mut State, copy: bool) -> Result<(), i32> {
+    // SAFETY: Configuration bounds all four requests. Core attaches every
+    // new address before reporting failure and releasing the live subset.
     unsafe {
-        let regions = acquire((*p).encoder.buffer_sizes((*p).w_size), |n, size| {
-            ptr::NonNull::new(allocate(s, n, size))
-        });
-        let [window, prev, head, pending] =
-            regions.map(|r| r.map_or(ptr::null_mut(), ptr::NonNull::as_ptr));
-        (*p).window = window.cast();
-        (*p).prev = prev.cast();
-        (*p).head = head.cast();
-        (*p).pending_buf = pending.cast();
-        regions.iter().all(Option::is_some)
+        reserve(
+            (*p).encoder.buffer_sizes((*p).control.w_size),
+            copy,
+            |n, size| ptr::NonNull::new(allocate(s, n, size)),
+            |regions| {
+                let [window, prev, head, pending] =
+                    regions.map(|r| r.map_or(ptr::null_mut(), ptr::NonNull::as_ptr));
+                (*p).window = window.cast();
+                (*p).prev = prev.cast();
+                (*p).head = head.cast();
+                (*p).pending_buf = pending.cast();
+            },
+            |status, code| {
+                (*p).control.status = status;
+                (*s).msg = message(code).as_ptr();
+            },
+            |address| release(s, address.as_ptr()),
+        )
     }
 }
 
@@ -378,14 +369,14 @@ pub(crate) use stream::step;
 // SAFETY: Requires exclusive access to the stream's live pending buffer.
 // Only previously uninitialized bytes within the allocation are zeroed.
 unsafe fn extend_overlay(state: &mut State, needed: usize) -> usize {
-    let old = state.initialized as usize;
-    let len = old.max(needed.min(state.pending_buf_size as usize));
+    let old = state.control.initialized as usize;
+    let len = old.max(needed.min(state.control.pending_buf_size as usize));
     if len > old {
         // SAFETY: The prefix grows monotonically up to the allocation size.
         unsafe {
             state.pending_buf.add(old).write_bytes(0, len - old);
         }
-        state.initialized = len as c_ulong;
+        state.control.initialized = len as c_ulong;
     }
     len
 }
@@ -397,24 +388,21 @@ unsafe extern "C" fn deflatePrime(s: *mut Stream, bits: c_int, value: c_int) -> 
     let Some(state) = (unsafe { checked(s) }) else {
         return STREAM_ERROR;
     };
-    let start = state.pending as usize;
-    let e = &mut state.encoder;
-    if !(0..=16).contains(&bits)
-        || state.pending_out + 2 > e.sym_offset
-        || state.pending_out + start + (e.bi_valid + bits) as usize / 8
-            > state.pending_buf_size as usize
-    {
-        return -5;
-    }
+    let start = state.control.pending as usize;
     let mut bytes = [0; 2];
-    let n = e.prime(&mut bytes, bits as u16, value as u16);
+    let n = match state
+        .control
+        .prime(&mut state.encoder, bits, value, &mut bytes)
+    {
+        Ok(n) => n,
+        Err(rc) => return rc,
+    };
     // SAFETY: The capacity check covers the newly exposed bytes, even
     // for a nonzero output cursor. C writes relative to the buffer base.
     unsafe {
-        extend_overlay(state, state.pending_out + start + n);
+        extend_overlay(state, state.control.pending_out + start + n);
         ptr::copy_nonoverlapping(bytes.as_ptr(), state.pending_buf.add(start), n);
     }
-    state.pending += n as c_ulong;
     OK
 }
 
@@ -429,33 +417,25 @@ unsafe extern "C" fn deflateParams(s: *mut Stream, level: c_int, strategy: c_int
 // SAFETY: Requires the same stream and storage contract as deflateParams.
 pub(crate) unsafe fn params(s: *mut Stream, level: c_int, strategy: c_int) -> c_int {
     // SAFETY: Validate ownership before examining the previous settings.
-    let Some(mut state) = (unsafe { checked(s) }) else {
+    let Some(state) = (unsafe { checked(s) }) else {
         return STREAM_ERROR;
     };
-    let Some((level, flush)) = state.encoder.parameters(state.last_flush, level, strategy) else {
-        return STREAM_ERROR;
-    };
-    if flush {
-        // SAFETY: End the private borrow before flushing and reacquire
-        // it afterwards. The caller retains the stream throughout.
-        unsafe {
-            if step(s, 5) == STREAM_ERROR {
-                return STREAM_ERROR;
-            }
-            let Some(after) = checked(s) else {
-                return STREAM_ERROR;
-            };
-            state = after;
-            let e = &state.encoder;
-            if (*s).avail_in != 0
-                || (e.strstart + e.lookahead) as core::ffi::c_long != e.block_start
-            {
-                return -5;
-            }
-        }
+    let request = state
+        .encoder
+        .parameters(state.control.last_flush, level, strategy);
+    // SAFETY: No state borrow spans a flush. Revalidate ownership before
+    // lending the hash tables, and read avail_in only after a stream call.
+    unsafe {
+        change(
+            request,
+            strategy,
+            |flush| step(s, flush),
+            |flushed| {
+                let state = checked(s)?;
+                let regions = history::Regions::new(state);
+                let available = if flushed { (*s).avail_in } else { 0 };
+                Some((&mut state.encoder, regions, available))
+            },
+        )
     }
-    // SAFETY: Lend the exclusive hash tables to the attached encoder.
-    let regions = unsafe { history::Regions::new(state) };
-    state.encoder.apply(level, strategy, regions);
-    OK
 }

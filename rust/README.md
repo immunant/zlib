@@ -11,6 +11,7 @@ After building the [reference](../bench/README.md), run from the project root
 
 ```sh
 cargo test --manifest-path rust/Cargo.toml --workspace
+python3 -B rust/test_architecture.py
 python3 rust/stage.py
 python3 rust/check.py
 ```
@@ -20,6 +21,7 @@ links it with GNU ld and zlib's version script. This preserves both the
 unversioned and versioned APIs. The staged library, linker symlink and
 build metadata are in `build/rust/x86_64-unknown-linux-gnu/release/`.
 
+The [architecture audit](ARCHITECTURE.md) runs as part of the ABI check.
 The ABI check compares the staged exports against all exports of
 the pinned C library. It compiles a client once with the reference
 headers and library and runs that binary against both builds. The client

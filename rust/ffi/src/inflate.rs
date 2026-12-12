@@ -4,7 +4,7 @@
 use crate::stream::*;
 use core::ffi::{c_char, c_int, c_long, c_uint, c_ulong};
 use core::ptr;
-use zlib_core::inflate::{Inflate, Mode, window_config};
+use zlib_core::inflate::{Inflate, Mode};
 
 // The three foreign pointers are kept outside the safe decoder. Together
 // these fields reproduce the size and alignment charged by inflate.c.
@@ -44,43 +44,47 @@ unsafe fn checked<'a>(s: *mut Stream) -> Option<&'a mut State> {
 unsafe fn reset(state: &mut State, keep: bool) {
     state.decoder.reset(keep);
     state.header = ptr::null_mut();
-    let s = state.owner;
-    // SAFETY: The stream and its separately allocated state are disjoint.
+    // SAFETY: The owner is separate from its decoder.
     unsafe {
-        (*s).total_in = 0;
-        (*s).total_out = 0;
-        (*s).msg = ptr::null();
-        (*s).data_type = 0;
-        if state.decoder.wrap != 0 {
-            (*s).adler = (state.decoder.wrap & 1) as c_ulong;
-        }
+        publish_reset(state.owner, state.decoder.reset_result());
     }
 }
 
 // SAFETY: Requires a checked or freshly allocated state. A live window
 // belongs to this stream's allocator and may be released on size change.
 unsafe fn configure(state: &mut State, bits: c_int) -> c_int {
-    let Some((wrap, width)) = window_config(bits) else {
-        return STREAM_ERROR;
-    };
-    if !state.window.is_null() && state.decoder.wbits != width {
-        // SAFETY: The old window is no longer borrowed and released once.
-        unsafe { release(state.owner, state.window.cast()) };
-        state.window = ptr::null_mut();
+    // SAFETY: Only discard a live unborrowed window belonging to this
+    // owner. Publish reset results only on successful configuration.
+    unsafe {
+        let result = state.decoder.configure(bits, || {
+            if !state.window.is_null() {
+                release(state.owner, state.window.cast());
+                state.window = ptr::null_mut();
+            }
+        });
+        match result {
+            Err(code) => code,
+            Ok(reset) => {
+                state.header = ptr::null_mut();
+                publish_reset(state.owner, reset);
+                OK
+            }
+        }
     }
-    state.decoder.wbits = width;
-    state.decoder.wrap = wrap;
-    // SAFETY: The stream is still attached and reset discards all history.
-    unsafe { reset(state, false) };
-    OK
 }
 
 // SAFETY: Unique inflateInit_ export. Requires the zlib.h initialization
 // contract and a readable version byte when version is non-null.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn inflateInit_(s: *mut Stream, version: *const c_char, size: c_int) -> c_int {
-    // SAFETY: Forward unchanged arguments and the default window size.
-    unsafe { inflateInit2_(s, 15, version, size) }
+    // SAFETY: A non-null version is readable. Forward the default width
+    // to the private initialization path after ABI validation.
+    unsafe {
+        if !compatible(version, size) {
+            return VERSION_ERROR;
+        }
+        start(s, 15)
+    }
 }
 
 // SAFETY: Unique inflateInit2_ export. The caller provides the zlib.h
@@ -112,19 +116,10 @@ pub(crate) unsafe fn start(s: *mut Stream, bits: c_int) -> c_int {
     // and undo attachment after freeing if the configuration is invalid.
     unsafe {
         initialize(s);
-        let p = allocate(s, 1, size_of::<State>() as c_uint).cast::<State>();
-        if p.is_null() {
-            return MEM_ERROR;
-        }
-        p.write_bytes(0, 1);
-        (*s).state = p.cast();
-        (*p).owner = s;
-        let rc = configure(&mut *p, bits);
-        if rc != OK {
-            release(s, p.cast());
-            (*s).state = ptr::null_mut();
-        }
-        rc
+        create_state(s, |p: *mut State| {
+            (*p).owner = s;
+            configure(&mut *p, bits)
+        })
     }
 }
 
@@ -187,11 +182,10 @@ pub(crate) unsafe fn end(s: *mut Stream) -> c_int {
         let Some(state) = checked(s) else {
             return STREAM_ERROR;
         };
-        let window = state.window;
-        if !window.is_null() {
-            release(s, window.cast());
-        }
-        release(s, (*s).state);
+        release_all(
+            [(*s).state, state.window.cast()].map(ptr::NonNull::new),
+            |p| release(s, p.as_ptr()),
+        );
         (*s).state = ptr::null_mut();
     }
     OK
@@ -218,12 +212,7 @@ unsafe extern "C" fn inflateValidate(s: *mut Stream, check: c_int) -> c_int {
     let Some(state) = (unsafe { checked(s) }) else {
         return STREAM_ERROR;
     };
-    let wrap = &mut state.decoder.wrap;
-    if check != 0 && *wrap != 0 {
-        *wrap |= 4;
-    } else {
-        *wrap &= !4;
-    }
+    state.decoder.validate(check != 0);
     OK
 }
 
@@ -234,8 +223,7 @@ unsafe extern "C" fn inflateUndermine(s: *mut Stream, _: c_int) -> c_int {
     let Some(state) = (unsafe { checked(s) }) else {
         return STREAM_ERROR;
     };
-    state.decoder.sane = 1;
-    DATA_ERROR
+    state.decoder.undermine()
 }
 
 // SAFETY: Unique inflateMark export. Requires an initialized stream or null.
@@ -259,7 +247,7 @@ unsafe extern "C" fn inflateSyncPoint(s: *mut Stream) -> c_int {
     let Some(state) = (unsafe { checked(s) }) else {
         return STREAM_ERROR;
     };
-    c_int::from(state.decoder.mode == Mode::Stored && state.decoder.bits == 0)
+    c_int::from(state.decoder.sync_point())
 }
 
 // SAFETY: Unique inflateGetHeader export. For gzip mode the caller must lend
@@ -270,7 +258,7 @@ unsafe extern "C" fn inflateGetHeader(s: *mut Stream, header: *mut GzHeader) -> 
     let Some(state) = (unsafe { checked(s) }) else {
         return STREAM_ERROR;
     };
-    if state.decoder.wrap & 2 == 0 || header.is_null() {
+    if !state.decoder.accepts_header() || header.is_null() {
         return STREAM_ERROR;
     }
     state.header = header;
@@ -287,6 +275,7 @@ struct History<'a> {
     slot: &'a mut *mut u8,
 }
 impl Window for History<'_> {
+    type Byte = MaybeUninit<u8>;
     fn history(&self, have: usize) -> &[u8] {
         if have == 0 {
             return &[];
@@ -319,39 +308,18 @@ unsafe extern "C" fn inflateSetDictionary(
     let Some(state) = (unsafe { checked(s) }) else {
         return STREAM_ERROR;
     };
-    if state.decoder.wrap != 0 && state.decoder.mode != Mode::Dict {
-        return STREAM_ERROR;
-    }
     if len != 0 && dictionary.is_null() {
         return STREAM_ERROR;
     }
-    if state.decoder.mode == Mode::Dict {
-        // SAFETY: The input contract is the same as for adler32.
-        let id = unsafe { crate::adler32(1, dictionary, len) };
-        if id != state.decoder.check {
-            return DATA_ERROR;
-        }
-    }
-    // Only the last window's worth of bytes can survive a large update.
-    let keep = (len as usize).min(1 << state.decoder.wbits);
-    let data = if keep == 0 {
-        &[]
-    } else {
-        // SAFETY: The non-null caller buffer contains the entire suffix,
-        // whose length is bounded by 32768 even on 32-bit targets.
-        unsafe { core::slice::from_raw_parts(dictionary.wrapping_add(len as usize - keep), keep) }
-    };
-    let rc = state.decoder.update_window(
+    // SAFETY: Lend only the advertised bytes, separate from the history.
+    let bytes = unsafe { Bytes::new(dictionary, len) };
+    state.decoder.set_dictionary(
         &mut History {
             owner: s,
             slot: &mut state.window,
         },
-        data,
-    );
-    if rc == OK {
-        state.decoder.havedict = 1;
-    }
-    rc
+        &bytes,
+    )
 }
 
 // SAFETY: Unique zlib.h export. Non-null output pointers must be writable
@@ -368,16 +336,13 @@ unsafe extern "C" fn inflateGetDictionary(
     };
     let have = state.decoder.whave as usize;
     if have != 0 && !dictionary.is_null() {
-        let next = state.decoder.wnext as usize;
-        // SAFETY: The valid prefix [0, have) is initialized, next <= have,
-        // and the caller provides room for both disjoint pieces in order.
+        // SAFETY: The window prefix is initialized and the destination
+        // holds whave bytes split into two disjoint ranges.
         unsafe {
-            if next < have {
-                ptr::copy_nonoverlapping(state.window.add(next), dictionary, have - next);
-            }
-            if next != 0 {
-                ptr::copy_nonoverlapping(state.window, dictionary.add(have - next), next);
-            }
+            let window = core::slice::from_raw_parts(state.window, have);
+            state.decoder.dictionary(window, |offset, bytes| {
+                ptr::copy_nonoverlapping(bytes.as_ptr(), dictionary.add(offset), bytes.len());
+            });
         }
     }
     if !len.is_null() {
@@ -405,29 +370,27 @@ unsafe extern "C" fn inflateCopy(dest: *mut Stream, source: *mut Stream) -> c_in
     // Raw stream copies preserve potentially uninitialized fields. The table
     // indices are relative to the decoder and need no pointer adjustment.
     unsafe {
-        let copy = allocate(source, 1, size_of::<State>() as c_uint).cast::<State>();
-        if copy.is_null() {
-            return MEM_ERROR;
-        }
-        copy.write_bytes(0, 1);
-        let mut window = ptr::null_mut();
-        if !state.window.is_null() {
-            window = allocate(source, 1 << state.decoder.wbits, 1).cast::<u8>();
-            if window.is_null() {
-                release(source, copy.cast());
-                return MEM_ERROR;
-            }
-        }
-        ptr::copy_nonoverlapping(source, dest, 1);
-        ptr::copy_nonoverlapping(state, copy, 1);
-        (*copy).owner = dest;
-        if !window.is_null() {
-            ptr::copy_nonoverlapping(state.window, window, state.decoder.whave as usize);
-        }
-        (*copy).window = window;
-        (*dest).state = copy.cast();
+        state.decoder.copy(
+            size_of::<State>() as u32,
+            !state.window.is_null(),
+            |n, size| ptr::NonNull::new(allocate(source, n, size)),
+            |p| release(source, p.as_ptr()),
+            |record, storage| {
+                let copy = record.as_ptr().cast::<State>();
+                let window = storage
+                    .map_or(ptr::null_mut(), ptr::NonNull::as_ptr)
+                    .cast::<u8>();
+                ptr::copy_nonoverlapping(source, dest, 1);
+                ptr::copy_nonoverlapping(state, copy, 1);
+                (*copy).owner = dest;
+                if !window.is_null() {
+                    ptr::copy_nonoverlapping(state.window, window, state.decoder.whave as usize);
+                }
+                (*copy).window = window;
+                (*dest).state = copy.cast();
+            },
+        )
     }
-    OK
 }
 
 use zlib_core::inflate::decode::Header;
@@ -446,9 +409,9 @@ unsafe fn put_header(h: *mut GzHeader, event: Header<'_>) {
             Header::NotGzip => (*h).done = -1,
             Header::Text(v) => (*h).text = v,
             Header::Time(v) => (*h).time = v as c_ulong,
-            Header::Os(v) => {
-                (*h).xflags = (v & 255) as c_int;
-                (*h).os = (v >> 8) as c_int;
+            Header::Os(flags, os) => {
+                (*h).xflags = flags.into();
+                (*h).os = os.into();
             }
             Header::ExtraLength(v) => (*h).extra_len = v,
             Header::Absent(mode) => match mode {
@@ -457,17 +420,18 @@ unsafe fn put_header(h: *mut GzHeader, event: Header<'_>) {
                 _ => (*h).comment = ptr::null_mut(),
             },
             Header::Field(mode, n, data) => {
-                let (buf, index, max) = match mode {
+                let (buf, total, max) = match mode {
                     Mode::Extra if !(*h).extra.is_null() => {
-                        ((*h).extra, (*h).extra_len.wrapping_sub(n), (*h).extra_max)
+                        ((*h).extra, (*h).extra_len, (*h).extra_max)
                     }
-                    Mode::Name if !(*h).name.is_null() => ((*h).name, n, (*h).name_max),
-                    Mode::Comment if !(*h).comment.is_null() => ((*h).comment, n, (*h).comm_max),
+                    Mode::Name if !(*h).name.is_null() => ((*h).name, 0, (*h).name_max),
+                    Mode::Comment if !(*h).comment.is_null() => ((*h).comment, 0, (*h).comm_max),
                     _ => return,
                 };
-                if index < max {
-                    let size = data.len().min((max - index) as usize);
-                    ptr::copy_nonoverlapping(data.as_ptr(), buf.add(index as usize), size);
+                if let Some((index, size)) =
+                    zlib_core::inflate::decode::field_range(mode, n, total, max, data.len())
+                {
+                    ptr::copy_nonoverlapping(data.as_ptr(), buf.add(index), size);
                 }
             }
             Header::Done(v) => {
@@ -565,6 +529,7 @@ struct Ranges {
 }
 
 impl Buffers for Ranges {
+    type Byte = MaybeUninit<u8>;
     fn input(&self, offset: usize) -> &[u8] {
         if offset == self.n {
             return &[];
@@ -629,9 +594,10 @@ unsafe extern "C" fn inflateSync(s: *mut Stream) -> c_int {
         if rc == OK {
             state.header = ptr::null_mut();
             (*s).msg = ptr::null();
-            (*s).data_type = 0;
-            if state.decoder.wrap != 0 {
-                (*s).adler = (state.decoder.wrap & 1) as c_ulong;
+            let reset = state.decoder.reset_result();
+            (*s).data_type = reset.kind;
+            if let Some(check) = reset.check {
+                (*s).adler = check.into();
             }
         }
     }

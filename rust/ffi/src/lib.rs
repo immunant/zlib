@@ -84,6 +84,12 @@ unsafe fn checksum(
 // SAFETY: This is the unique adler32_z symbol with the signature from zlib.h.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn adler32_z(seed: c_ulong, data: *const u8, len: usize) -> c_ulong {
+    // SAFETY: The private adapter accepts the same caller ranges.
+    unsafe { adler_bytes(seed, data, len) }
+}
+
+// SAFETY: Requires the storage contract of adler32_z.
+unsafe fn adler_bytes(seed: c_ulong, data: *const u8, len: usize) -> c_ulong {
     if data.is_null() {
         return 1;
     }
@@ -97,14 +103,14 @@ pub unsafe extern "C" fn adler32_z(seed: c_ulong, data: *const u8, len: usize) -
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn adler32(seed: c_ulong, data: *const u8, len: c_uint) -> c_ulong {
     // SAFETY: Same pointer and byte count, with a lossless length conversion.
-    unsafe { adler32_z(seed, data, len as usize) }
+    unsafe { adler_bytes(seed, data, len as usize) }
 }
 
 #[allow(clippy::useless_conversion)] // Offset is narrower on 32-bit glibc.
 // SAFETY: Unique zlib.h export with platform z_off_t.
 #[unsafe(no_mangle)]
 pub extern "C" fn adler32_combine(first: c_ulong, second: c_ulong, len: Offset) -> c_ulong {
-    adler32_combine64(first, second, len.into())
+    adler::combine(first as u32, second as u32, len.into()) as c_ulong
 }
 
 // SAFETY: Unique zlib.h export with signed 64-bit z_off64_t.
@@ -125,6 +131,12 @@ pub extern "C" fn get_crc_table() -> *const u32 {
 // SAFETY: Unique zlib.h export using the z_size_t byte count.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crc32_z(seed: c_ulong, data: *const u8, len: usize) -> c_ulong {
+    // SAFETY: The private adapter accepts the same caller ranges.
+    unsafe { crc_bytes(seed, data, len) }
+}
+
+// SAFETY: Requires the storage contract of crc32_z.
+unsafe fn crc_bytes(seed: c_ulong, data: *const u8, len: usize) -> c_ulong {
     if data.is_null() {
         return 0;
     }
@@ -138,14 +150,14 @@ pub unsafe extern "C" fn crc32_z(seed: c_ulong, data: *const u8, len: usize) -> 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crc32(seed: c_ulong, data: *const u8, len: c_uint) -> c_ulong {
     // SAFETY: Forward the same pointer and byte count without narrowing.
-    unsafe { crc32_z(seed, data, len as usize) }
+    unsafe { crc_bytes(seed, data, len as usize) }
 }
 
 #[allow(clippy::useless_conversion)] // Offset is narrower on 32-bit glibc.
 // SAFETY: Unique zlib.h export with platform z_off_t.
 #[unsafe(no_mangle)]
 pub extern "C" fn crc32_combine_gen(len: Offset) -> c_ulong {
-    crc32_combine_gen64(len.into())
+    crc::operator(len.into()).into()
 }
 
 // SAFETY: Unique zlib.h export accepting signed 64-bit z_off64_t.
@@ -164,7 +176,7 @@ pub extern "C" fn crc32_combine_op(first: c_ulong, second: c_ulong, op: c_ulong)
 // SAFETY: Unique zlib.h export with platform z_off_t.
 #[unsafe(no_mangle)]
 pub extern "C" fn crc32_combine(first: c_ulong, second: c_ulong, len: Offset) -> c_ulong {
-    crc32_combine64(first, second, len.into())
+    crc::combine(first as u32, second as u32, crc::operator(len.into())).into()
 }
 
 // SAFETY: Unique zlib.h export accepting signed 64-bit z_off64_t.

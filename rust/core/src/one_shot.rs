@@ -1,31 +1,6 @@
 //! Bounded stream calls for size_t-sized input and output.
 use crate::stream::*;
 
-#[derive(Clone, Copy)]
-pub enum Codec {
-    Encode {
-        level: i32,
-        bits: i32,
-        strategy: i32,
-    },
-    Decode {
-        bits: i32,
-    },
-}
-
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Available {
-    pub input: u32,
-    pub output: u32,
-}
-
-/// The implementation owns the backing ranges and advances its own cursors.
-pub trait Session {
-    fn start(&mut self, codec: Codec) -> i32;
-    fn step(&mut self, available: &mut Available, flush: i32) -> i32;
-    fn end(&mut self);
-}
-
 pub struct Outcome {
     pub status: i32,
     pub read: usize,
@@ -33,9 +8,20 @@ pub struct Outcome {
 }
 
 impl Codec {
+    pub fn compress(level: i32) -> Self {
+        Self::Encode {
+            level,
+            bits: 15,
+            strategy: 0,
+        }
+    }
+    pub fn uncompress() -> Self {
+        Self::Decode { bits: 15 }
+    }
+
     pub fn run(
         self,
-        session: &mut impl Session,
+        session: &mut impl Session<usize>,
         len: usize,
         capacity: usize,
     ) -> Result<Outcome, i32> {
@@ -43,7 +29,8 @@ impl Codec {
         if status != OK {
             return Err(status);
         }
-        let encoding = matches!(self, Self::Encode { .. });
+        let mode = self.direction();
+        let encoding = mode == Direction::Write;
         let max = if encoding {
             u32::MAX as usize
         } else {
@@ -61,14 +48,20 @@ impl Codec {
                 input -= available.input as usize;
             }
             let flush = if encoding && input == 0 { 4 } else { 0 };
-            let status = session.step(&mut available, flush);
+            let status = session.step(
+                mode,
+                len - input - available.input as usize,
+                capacity - output - available.output as usize,
+                &mut available,
+                flush,
+            );
             if status != OK {
                 break status;
             }
         };
         input += available.input as usize;
         output += available.output as usize;
-        session.end();
+        session.end(mode);
         Ok(Outcome {
             status: match status {
                 END => OK,

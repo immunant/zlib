@@ -64,17 +64,18 @@ impl Default for Inflate {
 #[test]
 fn callback_failure_after_partial_window() {
     use super::{decode::Progress, driver::Callbacks};
-    use core::mem::MaybeUninit;
+
     struct Memory {
         at: usize,
         pushed: u32,
-        output: [MaybeUninit<u8>; 256],
+        output: [u8; 256],
     }
     impl Callbacks for Memory {
+        type Byte = u8;
         fn pull(&mut self) -> Option<u32> {
             Some(u32::from(self.at < 8))
         }
-        fn buffers(&mut self, n: usize) -> (&[u8], &mut [MaybeUninit<u8>]) {
+        fn buffers(&mut self, n: usize) -> (&[u8], &mut [u8]) {
             let raw = b"\x01\x03\x00\xfc\xffabc";
             (&raw[self.at..self.at + n], &mut self.output)
         }
@@ -92,7 +93,7 @@ fn callback_failure_after_partial_window() {
     let mut io = Memory {
         at: 0,
         pushed: 0,
-        output: [MaybeUninit::uninit(); 256],
+        output: [0; 256],
     };
     let mut decoder = Inflate {
         wbits: 8,
@@ -100,5 +101,66 @@ fn callback_failure_after_partial_window() {
         ..Inflate::default()
     };
     assert_eq!(decoder.back(0, &mut io), crate::stream::BUFFER_ERROR);
+    assert_eq!(&io.output[..3], b"abc");
     assert_eq!((io.at, io.pushed), (8, 3));
+}
+
+#[test]
+fn decode_across_output_buffers() {
+    use super::driver::{Buffers, Update, Window};
+    use crate::stream::{END, OK};
+    struct Memory<'a> {
+        input: &'a [u8],
+        output: &'a mut [u8],
+    }
+    impl Buffers for Memory<'_> {
+        type Byte = u8;
+        fn input(&self, offset: usize) -> &[u8] {
+            &self.input[offset..]
+        }
+        fn split(&mut self, offset: usize) -> (&[u8], &mut [u8]) {
+            (&self.input[offset..], self.output)
+        }
+        fn produced(&self, n: usize) -> &[u8] {
+            &self.output[..n]
+        }
+    }
+    struct Storage([u8; 512]);
+    impl Window for Storage {
+        type Byte = u8;
+        fn history(&self, n: usize) -> &[u8] {
+            &self.0[..n]
+        }
+        fn reserve(&mut self, size: u32) -> Option<&mut [u8]> {
+            self.0.get_mut(..size as usize)
+        }
+    }
+    let mut decoder = Inflate::default();
+    decoder.configure(9, || {}).unwrap();
+    let mut history = Storage([0; 512]);
+    let input = [0x18, 0x95, 75, 76, 74, 6, 0, 2, 77, 1, 39];
+    let mut offset = 0;
+    let mut result = [0; 3];
+    for (i, slot) in result.iter_mut().enumerate() {
+        let mut io = Memory {
+            input: &input[offset..],
+            output: core::slice::from_mut(slot),
+        };
+        let status = decoder.process(
+            &mut io,
+            &mut history,
+            0,
+            1,
+            |_| {},
+            |update| {
+                if let Update::Cursors(p, _) = update {
+                    offset += p.read;
+                    assert_eq!(p.written, 1);
+                }
+            },
+        );
+        assert_eq!(status, if i == 2 { END } else { OK });
+    }
+    assert_eq!(&result, b"abc");
+    assert_eq!(offset, input.len());
 }

@@ -94,6 +94,10 @@ fn finish_with_one_byte_output() {
         end: usize,
     }
     impl Buffers for Memory {
+        fn string_byte(&self, _: bool, _: usize) -> u8 {
+            unreachable!()
+        }
+
         fn input(&self, n: usize) -> &[u8] {
             &self.input[self.at..self.at + n]
         }
@@ -143,14 +147,14 @@ fn finish_with_one_byte_output() {
             prev: [0; 512],
             head: [0; 256],
         },
-        status: INIT,
-        wrap: 1,
-        last_flush: -2,
-        w_size: 512,
-        w_bits: 9,
-        gzindex: 0,
-        pending: 0,
-        pending_out: 0,
+        control: &mut Control {
+            status: INIT,
+            wrap: 1,
+            last_flush: -2,
+            w_size: 512,
+            w_bits: 9,
+            ..Control::default()
+        },
         check: 1,
         total_in: 0,
         data_type: 2,

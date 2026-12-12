@@ -13,10 +13,7 @@ fn mode_order() {
     assert_eq!(Options::parse(b"rG").unwrap().direct, -1);
 }
 
-use crate::{
-    one_shot::{Available, Codec},
-    stream::*,
-};
+use crate::stream::*;
 use core::ffi::CStr;
 use file::*;
 
@@ -103,17 +100,20 @@ impl Device for Ram {
 }
 
 // Transparent reads initialize but never enter the decoder.
-impl Codecs for Ram {
-    fn start(&mut self, c: Codec) -> bool {
-        matches!(c, Codec::Decode { bits: 31 })
+impl Session<Address> for Ram {
+    fn start(&mut self, c: Codec) -> i32 {
+        assert!(matches!(c, Codec::Decode { bits: 31 }));
+        OK
     }
     fn end(&mut self, m: Mode) {
         assert!(m == Mode::Read);
     }
-    fn reset(&mut self, _: Mode) {
+    fn step(&mut self, _: Mode, _: Address, _: Address, _: &mut Available, _: i32) -> i32 {
         unreachable!()
     }
-    fn step(&mut self, _: Mode, _: Address, _: Address, _: &mut Available, _: i32) -> i32 {
+}
+impl Codecs for Ram {
+    fn reset(&mut self, _: Mode) {
         unreachable!()
     }
     fn params(&mut self, _: i32, _: i32, _: Address, _: &mut u32) {
@@ -179,4 +179,32 @@ fn allocation_failure_releases_both_regions() {
         assert_eq!(file.state.err, MEM_ERROR);
         assert_eq!(file.io.allocations, [0, 0]);
     }
+}
+
+#[test]
+fn failed_open_unwinds_in_reverse_order() {
+    for failure in 0..=2 {
+        let mut requested = 0;
+        let mut released = 0;
+        let result = open(
+            b"r",
+            128,
+            |size| {
+                assert_eq!(size, [128, 10][requested]);
+                let slot = requested;
+                requested += 1;
+                (slot != failure).then_some(slot)
+            },
+            || 9,
+            |_, _, _, _| false,
+            |slot| {
+                released += 1;
+                assert_eq!(slot, failure - released);
+            },
+        );
+        assert_eq!(result, None);
+        assert_eq!(released, failure);
+    }
+    assert_eq!(message_size(usize::MAX, 1), None);
+    assert_eq!(message_size(4, 3), Some(9));
 }

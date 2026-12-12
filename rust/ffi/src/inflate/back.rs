@@ -25,28 +25,24 @@ unsafe extern "C" fn inflateBackInit_(
     if !unsafe { compatible(version, size) } {
         return VERSION_ERROR;
     }
-    if s.is_null() || window.is_null() || !(8..=15).contains(&bits) {
+    if s.is_null() || window.is_null() {
         return STREAM_ERROR;
     }
+    let Some(config) = zlib_core::inflate::driver::BackConfig::new(bits) else {
+        return STREAM_ERROR;
+    };
     // SAFETY: Initialization touches only allocator fields and msg. A
     // successful allocation is exclusive and aligned. All-zero represents
     // valid integers, Mode::Head and null raw pointers in State.
     unsafe {
         initialize(s);
-        let p = allocate(s, 1, size_of::<State>() as c_uint).cast::<State>();
-        if p.is_null() {
-            return MEM_ERROR;
-        }
-        p.write_bytes(0, 1);
-        (*p).owner = s;
-        (*p).window = window;
-        (*p).decoder.wbits = bits as u32;
-        (*p).decoder.wsize = 1 << bits;
-        (*p).decoder.dmax = 32768;
-        (*p).decoder.sane = 1;
-        (*s).state = p.cast();
+        create_state(s, |p: *mut State| {
+            (*p).owner = s;
+            (*p).window = window;
+            config.configure(&mut (*p).decoder);
+            OK
+        })
     }
-    OK
 }
 
 // SAFETY: Unique zlib.h entry. The caller lends the callback stream
@@ -105,6 +101,7 @@ struct Adapter {
 }
 
 impl zlib_core::inflate::driver::Callbacks for Adapter {
+    type Byte = MaybeUninit<u8>;
     fn pull(&mut self) -> Option<u32> {
         let pull = self.input?;
         // SAFETY: The live callback supplies readable bytes until the next pull.
