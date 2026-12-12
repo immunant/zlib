@@ -1,0 +1,63 @@
+# Reproducing the Linux x86-64 benchmark
+
+Run these commands from the repository root with GCC, GNU make, binutils,
+Git, Python 3.11+ and NumPy installed. Initialize the Canterbury submodule
+first. Keep CPU 10 and its SMT sibling idle during measurements.
+
+```sh
+python3 bench/run.py
+python3 bench/run.py --candidate build/rust/x86_64-unknown-linux-gnu/release/libz.so.1
+```
+
+The first command runs the optimized reference against itself. Either command
+builds it if needed. To rebuild explicitly, run `sh bench/reference.sh`.
+This extracts the commit in [reference.rev](reference.rev) (the resolved
+`ahomescu/agent_prompt_v1`), compiles the original library and runs its
+static, shared, 64-bit and infcover tests before pointing
+`build/reference/current` at the new build. See its `build.log` and `abi.txt`.
+
+Use `--ops adler32 crc32` or another subset of `deflate inflate gzwrite
+gzread adler32 crc32` for incremental testing. Missing symbols fail the run.
+The worker loads one absolute path and checks the device and inode supplying
+each symbol. A staged candidate's adjacent `build-info.json` should record
+compiler versions, flags and the library's `sha256`. Run the harness tests
+with `python3 -B -m unittest discover -s bench`.
+
+## Workloads and measurements
+
+Each of the 11 verified Canterbury files supplies 12 independent cases.
+Use 32 KiB input and output chunks. Time zlib streams from initialization
+through cleanup at levels 0, 1, 6 and 9, window bits 15, memory level 8,
+default strategy and no intermediate flush. Both decompressors read the
+same reference output. Measure Adler-32 and CRC-32 over the whole file in
+chunks. Exercise gzip level 6 with gzdopen, gzbuffer, gzread or gzwrite
+and gzclose on a Linux memory-backed file. This includes descriptor and
+buffer management while avoiding storage variability. Verify the last
+output of every batch byte for byte outside the timer.
+
+Use a fresh worker per implementation and case on one logical CPU. Each
+worker runs three warm-ups and 32 timed batches using CLOCK_MONOTONIC_RAW,
+alternating pair order. Calibration showed that 31 pairs left one extra
+warm-cache measurement on one side, so use 16 complete AB/BA blocks.
+Both workers use the same frozen batch counts in
+[settings.json](settings.json). Only use `--calibrate` to establish a new
+C-only baseline. It estimates counts targeting 10 ms per batch with a
+minimum of one operation and only saves settings after validation.
+
+For each workload, divide the candidate median batch time by the reference
+median. Give every workload equal weight in the geometric mean. Estimate
+its 95% confidence interval by resampling AB/BA blocks within each
+workload 10,000 times with replacement (seed 1) and taking the 2.5th and
+97.5th percentiles. The full C-only interval must fit inside 0.99–1.01×.
+The runtime limit for a candidate is strictly below 1.02×.
+
+Measure worker peak resident memory from Linux VmHWM in KiB after timing,
+including harness buffers. Each candidate/reference ratio must be below
+1.10×. Separately run each streaming codec with custom allocators to
+measure peak live requested bytes and check for leaks. Checksums and the
+gzip file API have no allocator callback parameter.
+
+Each run prints its directory under `build/`. Keep `metadata.json`,
+`raw.jsonl` and `summary.json` together. Arrays in the raw data give
+the reference first, then the comparison worker. Elapsed times are batch
+nanoseconds. Divide by the batch count for per-operation times.
