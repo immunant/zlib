@@ -1,0 +1,13 @@
+[package]
+name = "zlib-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "z"
+crate-type = ["staticlib"]
+
+[dependencies]
+zlib-core = { path = "../core" }

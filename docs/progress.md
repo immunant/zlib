@@ -19,7 +19,15 @@ tests passed. C-only controls passed the [20-config](../build/matrix/commit.log)
 and [200-config](../build/matrix/milestone.log) tiers, including 2,200 byte
 comparisons and 26,400 decompressions in the latter.
 
-Next create the Cargo workspace, stage the first Linux library and
-differentially verify ABI utilities and checksums. No Rust code yet.
-All Rust coverage, ABI, differential tests and benchmarks are pending
-until their APIs exist. No known blockers.
+The [Rust workspace](../rust/README.md) stages a partial Linux shared
+library. ABI checks passed for 7 of 93 function exports (version, flags,
+errors and Adler-32). Three unit tests, Clippy and 10,266 differential
+trace lines passed, including a regression for 33-bit combine results
+with noncanonical inputs. [Adler-32](../build/bench-uedi2vi5/summary.json)
+took 0.26158× runtime and at most 1.01608× peak RSS across 11 inputs.
+The 20-config matrix remains a C-only control.
+
+Next implement CRC-32 and run the checksum milestone. Both codecs,
+one-shot APIs, gzip, stream state and allocator behavior remain pending.
+Full ABI, coverage, fuzzing and performance results await those APIs.
+No known blockers.
