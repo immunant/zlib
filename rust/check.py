@@ -31,13 +31,19 @@ IMPLEMENTED = {
     "gzclose",
     "gzclose_r",
     "gzclose_w",
+    "gzread",
+    "gzfread",
+    "gzgetc",
+    "gzgetc_",
+    "gzgets",
+    "gzungetc",
+    "gzdirect",
     "gzwrite",
     "gzfwrite",
     "gzputc",
     "gzputs",
     "gzflush",
     "gzsetparams",
-
     "zlibVersion",
     "zlibCompileFlags",
     "zError",
@@ -261,6 +267,7 @@ def replay(name, candidate=OUT, seed=1):
         "deflate_params",
         "compress",
         "gzip_write",
+        "gzip_read",
     ):
         print(f"{name}: {logs[0].stat().st_size} identical bytes of trace and output")
     else:
@@ -269,6 +276,7 @@ def replay(name, candidate=OUT, seed=1):
 
 CLIENTS = (
     "gzip_write",
+    "gzip_read",
     "example",
     "checksums",
     "lifecycle",

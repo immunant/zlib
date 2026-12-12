@@ -494,6 +494,7 @@ impl File {
     }
 }
 
+mod read;
 mod write;
 
 // SAFETY: The pointer is a live exclusive handle or null. Only successful
@@ -515,6 +516,9 @@ unsafe fn close(p: *mut File, mode: i32) -> i32 {
         } else {
             OK
         };
+        if f.mode == READ && f.size != 0 {
+            crate::inflate::inflateEnd(&raw mut f.stream);
+        }
         libc::free(f.output.cast());
         libc::free(f.input.cast());
         f.clear();

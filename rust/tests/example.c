@@ -1,12 +1,9 @@
-// Use the original test program, omitting file I/O until gz* is staged.
 #define _GNU_SOURCE
-#define NO_GZCOMPRESS
 #define main example_main
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "test/example.c"
-#pragma GCC diagnostic pop
 #undef main
+#include <assert.h>
+#include <unistd.h>
 #define EXPECT_ZLIB getenv("TEST_LIBRARY")
 #include "verify-loaded.h"
 
@@ -15,5 +12,10 @@ int main(int argc, char **argv) {
     VERIFY_LOADED(uncompress);
     VERIFY_LOADED(deflate);
     VERIFY_LOADED(inflate);
-    return example_main(argc, argv);
+    VERIFY_LOADED(gzread);
+    char tmp[] = "/tmp/example-XXXXXX";
+    assert(mkdtemp(tmp) && !chdir(tmp));
+    int rc = example_main(argc, argv);
+    assert(!unlink("foo.gz") && !chdir("/") && !rmdir(tmp));
+    return rc;
 }
