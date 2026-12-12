@@ -34,7 +34,7 @@ fn public_layouts() {
         comment, comm_max, hcrc, done
     );
     source.push_str("typedef struct gzFile_s gzFile_s;\n");
-    layout!(zlib_core::gzip::Cursor, gzFile_s, have, next, pos);
+    layout!(crate::gzip::Cursor, gzFile_s, have, next, pos);
     let reference =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/reference/current");
     assert!(

@@ -328,6 +328,8 @@ if __name__ == "__main__":
     if opts.seeds < 1:
         parser.error("--seeds must be positive")
     TEST.mkdir(parents=True, exist_ok=True)
+    import architecture
+    architecture.check()
     abi()
     original_clients()
     for client in CLIENTS:

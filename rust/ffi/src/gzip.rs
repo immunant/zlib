@@ -4,7 +4,29 @@ use core::{
     ffi::{CStr, c_char, c_int, c_uint},
     ptr,
 };
-use zlib_core::gzip::{Access, Cursor, Options};
+use zlib_core::gzip::{Access, Buffered, Options};
+
+/// The first three fields of gzFile_s are accessed by the public gzgetc macro.
+#[derive(Default)]
+#[repr(C)]
+pub(crate) struct Cursor {
+    pub have: u32,
+    pub next: *mut u8,
+    pub pos: i64,
+}
+
+impl Cursor {
+    // The public macro may advance next between calls. Import its current range.
+    fn take(&mut self, requested: u32) {
+        let mut range = Buffered {
+            available: self.have,
+            position: self.pos,
+        };
+        self.next = self.next.wrapping_add(range.take(requested) as usize);
+        self.have = range.available;
+        self.pos = range.position;
+    }
+}
 
 const READ: i32 = 7247;
 const WRITE: i32 = 31153;

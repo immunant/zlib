@@ -60,20 +60,18 @@ impl Options {
     }
 }
 
-/// The first three fields of gzFile_s are accessed by the public gzgetc macro.
-#[derive(Default)]
-#[repr(C)]
-pub struct Cursor {
-    pub have: u32,
-    pub next: *mut u8,
-    pub pos: i64,
+/// Logical read position and remaining buffered range.
+pub struct Buffered {
+    pub available: u32,
+    pub position: i64,
 }
 
-impl Cursor {
-    pub fn take(&mut self, n: u32) {
-        self.have -= n;
-        self.next = self.next.wrapping_add(n as usize);
-        self.pos = self.pos.wrapping_add(n.into());
+impl Buffered {
+    pub fn take(&mut self, requested: u32) -> u32 {
+        let count = self.available.min(requested);
+        self.available -= count;
+        self.position = self.position.wrapping_add(count.into());
+        count
     }
 }
 

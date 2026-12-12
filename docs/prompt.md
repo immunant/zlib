@@ -126,8 +126,17 @@ that preserves the original library's C ABI.
 * You may use tools like c2rust or write the Rust code yourself from scratch.
 * Keep going until you produce a fully functional and equivalent
   implementation.
-* One recommended but not required approach: split the unsafe FFI into a
-  separate crate, with the rest of the code in fully safe core crates.
+* Separate the implementation into a safe core crate and a thin FFI crate.
+  The core must enforce `#![forbid(unsafe_code)]`. Use of `no_std` is optional.
+  Keep the core independent of C structures, raw pointers, libc and exported
+  C functions. Make every subsystem directly testable from safe Rust.
+* Put every algorithm, state machine, validation rule, buffering policy and
+  operational decision in core. This includes allocation sizes, sequencing
+  and cleanup, callbacks, progress, retries, flushes and errors. Use the
+  safe codecs directly for one-shot calls and gzip files.
+* Limit FFI to ABI conversion, pointer validation, memory access, external
+  resource operations, callback invocation and publishing results to C.
+  Document why every remaining boundary operation belongs there.
 * If the C API provides overrides for OS functionality (custom memory
   allocations or file operations) or any other form of dependency injection, it
   must operate exactly like the C equivalent. Preserve allocation arguments,
@@ -184,6 +193,9 @@ I/O as a milestone.
   and loader metadata.
 
 ## Final acceptance
+* Verify architectural separation by responsibility. Check dependencies
+  and forbidden constructs, audit every FFI branch and loop, and report
+  production lines and unsafe blocks before and after the refactor.
 * Run the full test suite on Linux x86-64. Run all 3,600 compression
   configurations per implementation on each of the 11 Canterbury files
   without sampling. Compare compressed bytes and cross-decompress both
