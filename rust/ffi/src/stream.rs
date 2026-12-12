@@ -3,11 +3,7 @@
 use core::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
 use core::ptr;
 
-pub const OK: c_int = 0;
-pub const STREAM_ERROR: c_int = -2;
-pub const DATA_ERROR: c_int = -3;
-pub const MEM_ERROR: c_int = -4;
-pub const VERSION_ERROR: c_int = -6;
+pub use zlib_core::stream::*;
 
 // SAFETY: Callback invocation requires a valid opaque context and allocation
 // size. The caller must provide a zlib-compatible allocator and matching free.

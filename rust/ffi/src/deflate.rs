@@ -189,16 +189,16 @@ pub(crate) unsafe extern "C" fn deflateEnd(s: *mut Stream) -> c_int {
             return STREAM_ERROR;
         };
         let busy = state.status == BUSY;
-        for address in [
-            state.pending_buf.cast::<core::ffi::c_void>(),
-            state.head.cast(),
-            state.prev.cast(),
-            state.window.cast(),
-        ] {
-            if !address.is_null() {
-                release(s, address);
-            }
-        }
+        release_all(
+            [
+                state.window.cast::<core::ffi::c_void>(),
+                state.prev.cast(),
+                state.head.cast(),
+                state.pending_buf.cast(),
+            ]
+            .map(ptr::NonNull::new),
+            |address| release(s, address.as_ptr()),
+        );
         release(s, (*s).state);
         (*s).state = ptr::null_mut();
         if busy { DATA_ERROR } else { OK }
@@ -352,14 +352,16 @@ unsafe fn allocate_buffers(s: *mut Stream, p: *mut State) -> bool {
     // SAFETY: Init or copy has supplied valid configuration sizes and a
     // live allocator. None of the products exceed uInt.
     unsafe {
-        (*p).window = allocate(s, (*p).w_size, 2).cast();
-        (*p).prev = allocate(s, (*p).w_size, 2).cast();
-        (*p).head = allocate(s, (*p).encoder.hash_size, 2).cast();
-        (*p).pending_buf = allocate(s, (*p).encoder.lit_bufsize, 4).cast();
-        !(*p).window.is_null()
-            && !(*p).prev.is_null()
-            && !(*p).head.is_null()
-            && !(*p).pending_buf.is_null()
+        let regions = acquire((*p).encoder.buffer_sizes((*p).w_size), |n, size| {
+            ptr::NonNull::new(allocate(s, n, size))
+        });
+        let [window, prev, head, pending] =
+            regions.map(|r| r.map_or(ptr::null_mut(), ptr::NonNull::as_ptr));
+        (*p).window = window.cast();
+        (*p).prev = prev.cast();
+        (*p).head = head.cast();
+        (*p).pending_buf = pending.cast();
+        regions.iter().all(Option::is_some)
     }
 }
 

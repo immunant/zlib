@@ -51,18 +51,7 @@ pub extern "C" fn zlibCompileFlags() -> c_ulong {
 // SAFETY: Unique zlib.h export returning only static C strings.
 #[unsafe(no_mangle)]
 pub extern "C" fn zError(code: c_int) -> *const c_char {
-    match code {
-        2 => c"need dictionary",
-        1 => c"stream end",
-        -1 => c"file error",
-        -2 => c"stream error",
-        -3 => c"data error",
-        -4 => c"insufficient memory",
-        -5 => c"buffer error",
-        -6 => c"incompatible version",
-        _ => c"",
-    }
-    .as_ptr()
+    zlib_core::stream::message(code).as_ptr()
 }
 
 // SAFETY: Only the C checksum entry points call this helper. They require a

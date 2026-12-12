@@ -114,6 +114,15 @@ const SETTINGS: [(u32, u32, i32, u32); 10] = [
 ];
 
 impl Encoder {
+    pub fn buffer_sizes(&self, width: u32) -> [(u32, u32); 4] {
+        [
+            (width, 2),
+            (width, 2),
+            (self.hash_size, 2),
+            (self.lit_bufsize, 4),
+        ]
+    }
+
     pub fn configure(&mut self, c: &Config) {
         self.hash_bits = c.hash_bits;
         self.hash_size = 1 << c.hash_bits;

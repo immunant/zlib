@@ -17,7 +17,10 @@ original clients, differential seed 1 and the 20-configuration matrix
 passed (build/refactor1.log). gzread measured 0.84656× runtime and
 1.00881× maximum RSS (build/refactor1-bench.log).
 
-Next move shared status and allocation sequencing, then both codec
+Shared status and encoder buffer requests now live in core. The failure
+test verifies all four attempts and reverse cleanup. Commit checks passed
+(build/refactor2.log), deflate-init runtime 0.83839× and RSS 1.00178×.
+Next move both codec
 drivers, one-shot calls and gzip file policy. The FFI audit, expanded
 coverage, 64 seeds, milestone and full matrices and complete benchmarks
 are pending implementation. Use the acceptance reproduction commands.
