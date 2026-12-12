@@ -90,7 +90,7 @@ unsafe extern "C" fn deflateInit_(
 // SAFETY: Unique zlib.h export. Allocator callbacks must provide disjoint,
 // sufficiently aligned storage or null. Version and stream may be null.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn deflateInit2_(
+unsafe extern "C" fn deflateInit2_(
     s: *mut Stream,
     level: c_int,
     method: c_int,
@@ -104,6 +104,20 @@ pub(crate) unsafe extern "C" fn deflateInit2_(
     if !unsafe { compatible(version, size) } {
         return VERSION_ERROR;
     }
+
+    // SAFETY: Forward the validated ABI arguments and their original ranges.
+    unsafe { start(s, level, method, bits, memory, strategy) }
+}
+
+// SAFETY: Requires the same stream and storage contract as deflateInit2_.
+pub(crate) unsafe fn start(
+    s: *mut Stream,
+    level: c_int,
+    method: c_int,
+    bits: c_int,
+    memory: c_int,
+    strategy: c_int,
+) -> c_int {
     if s.is_null() {
         return STREAM_ERROR;
     }
@@ -135,7 +149,7 @@ pub(crate) unsafe extern "C" fn deflateInit2_(
         if !allocate_buffers(s, p) {
             (*p).status = FINISH;
             (*s).msg = crate::zError(MEM_ERROR);
-            deflateEnd(s);
+            end(s);
             return MEM_ERROR;
         }
         reset(&mut *p, false);
@@ -158,7 +172,13 @@ unsafe extern "C" fn deflateResetKeep(s: *mut Stream) -> c_int {
 
 // SAFETY: Unique zlib.h export. Caller lends an initialized stream or null.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn deflateReset(s: *mut Stream) -> c_int {
+unsafe extern "C" fn deflateReset(s: *mut Stream) -> c_int {
+    // SAFETY: Forward the validated ABI arguments and their original ranges.
+    unsafe { restart(s) }
+}
+
+// SAFETY: Requires the same stream and storage contract as deflateReset.
+pub(crate) unsafe fn restart(s: *mut Stream) -> c_int {
     // SAFETY: The validated state and buffers are exclusive through reset.
     unsafe {
         let Some(state) = checked(s) else {
@@ -172,7 +192,13 @@ pub(crate) unsafe extern "C" fn deflateReset(s: *mut Stream) -> c_int {
 // SAFETY: Unique zlib.h export. Caller transfers all outstanding encoder
 // allocations to the original zfree callback. Also handles partial init.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn deflateEnd(s: *mut Stream) -> c_int {
+unsafe extern "C" fn deflateEnd(s: *mut Stream) -> c_int {
+    // SAFETY: Forward the validated ABI arguments and their original ranges.
+    unsafe { end(s) }
+}
+
+// SAFETY: Requires the same stream and storage contract as deflateEnd.
+pub(crate) unsafe fn end(s: *mut Stream) -> c_int {
     // SAFETY: Check before detaching, then release each live buffer once.
     // End the state borrow before releasing the state itself.
     unsafe {
@@ -347,7 +373,7 @@ unsafe fn allocate_buffers(s: *mut Stream, p: *mut State) -> bool {
 mod history;
 mod one_shot;
 mod stream;
-pub(crate) use stream::deflate;
+pub(crate) use stream::step;
 
 // SAFETY: Requires exclusive access to the stream's live pending buffer.
 // Only previously uninitialized bytes within the allocation are zeroed.
@@ -395,11 +421,13 @@ unsafe extern "C" fn deflatePrime(s: *mut Stream, bits: c_int, value: c_int) -> 
 // SAFETY: Unique zlib.h export. When changing algorithms, the caller
 // supplies valid input and output as for deflate with Z_BLOCK.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn deflateParams(
-    s: *mut Stream,
-    level: c_int,
-    strategy: c_int,
-) -> c_int {
+unsafe extern "C" fn deflateParams(s: *mut Stream, level: c_int, strategy: c_int) -> c_int {
+    // SAFETY: Forward the validated ABI arguments and their original ranges.
+    unsafe { params(s, level, strategy) }
+}
+
+// SAFETY: Requires the same stream and storage contract as deflateParams.
+pub(crate) unsafe fn params(s: *mut Stream, level: c_int, strategy: c_int) -> c_int {
     // SAFETY: Validate ownership before examining the previous settings.
     let Some(mut state) = (unsafe { checked(s) }) else {
         return STREAM_ERROR;
@@ -411,7 +439,7 @@ pub(crate) unsafe extern "C" fn deflateParams(
         // SAFETY: End the private borrow before flushing and reacquire
         // it afterwards. The caller retains the stream throughout.
         unsafe {
-            if stream::deflate(s, 5) == STREAM_ERROR {
+            if step(s, 5) == STREAM_ERROR {
                 return STREAM_ERROR;
             }
             let Some(after) = checked(s) else {

@@ -1,6 +1,6 @@
 //! Transparent, compressed and concatenated input adapted from gzread.c.
 use super::*;
-use crate::inflate::{inflate, inflateInit2_, inflateReset};
+use crate::inflate;
 
 const LOOK: i32 = 0;
 const GZIP: i32 = 2;
@@ -72,12 +72,7 @@ impl File {
                 let output = libc::malloc(2 * self.want as usize);
                 if input.is_null()
                     || output.is_null()
-                    || inflateInit2_(
-                        &raw mut self.stream,
-                        31,
-                        crate::zlibVersion(),
-                        size_of::<Stream>() as i32,
-                    ) != OK
+                    || inflate::start(&raw mut self.stream, 31) != OK
                 {
                     libc::free(output);
                     libc::free(input);
@@ -89,7 +84,7 @@ impl File {
                 self.size = self.want;
             }
             if self.direct == -1 || self.junk == 0 {
-                inflateReset(&raw mut self.stream);
+                inflate::restart(&raw mut self.stream);
                 self.how = GZIP;
                 self.junk = i32::from(self.junk != -1);
                 self.direct = 0;
@@ -104,7 +99,7 @@ impl File {
             }
             let p = self.stream.next_in;
             if n >= 4 && matches!(p.cast::<[u8; 4]>().read(), [31, 139, 8, 0..=31]) {
-                inflateReset(&raw mut self.stream);
+                inflate::restart(&raw mut self.stream);
                 self.how = GZIP;
                 self.junk = 1;
                 self.direct = 0;
@@ -138,7 +133,7 @@ impl File {
             }
             // SAFETY: avail supplies initialized compressed input to a live
             // decoder. The output cursor stays inside the provided range.
-            rc = unsafe { inflate(&raw mut self.stream, 0) };
+            rc = unsafe { inflate::step(&raw mut self.stream, 0) };
             if self.stream.avail_out < len {
                 self.junk = 0;
             }

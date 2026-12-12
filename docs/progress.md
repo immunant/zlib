@@ -29,5 +29,11 @@ Safe inflate drives in-place decoding, history updates, sync and callback
 scheduling. A simulated callback rejects the last partial window.
 Commit and milestone matrices, ABI checks and three seeds passed.
 143 benchmarks averaged 0.66763× runtime with maximum RSS 1.00996×
-(build/refactor4*.log). Next extract one-shot calls and gzip policy.
-Lifecycle cleanup and full acceptance remain pending.
+(build/refactor4*.log).
+
+The shared safe one-shot loop handles chunking, finishing, errors and
+lengths. Gzip and one-shot adapters bypass exported codec functions.
+Commit and milestone matrices and three seeds passed. 88 one-shot cases
+averaged 0.71927× runtime with maximum RSS 1.05540× (build/refactor5*.log).
+Next extract gzip policy. Lifecycle cleanup, audit and full acceptance
+remain pending.

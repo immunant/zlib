@@ -8,7 +8,7 @@ unsafe extern "C" fn compress2_z(
     dest: *mut u8,
     dest_len: *mut usize,
     source: *const u8,
-    mut len: usize,
+    len: usize,
     level: c_int,
 ) -> c_int {
     if (len != 0 && source.is_null()) || dest_len.is_null() {
@@ -19,45 +19,25 @@ unsafe extern "C" fn compress2_z(
     if capacity != 0 && dest.is_null() {
         return STREAM_ERROR;
     }
-    let mut left = capacity;
-    let mut stream = Stream {
-        next_in: source,
-        next_out: dest,
-        ..Stream::default()
-    };
-    let s = &raw mut stream;
-    // SAFETY: Clear the caller's result before init, even for invalid levels.
-    // The local stream has a stable address and initialized allocator fields.
-    let rc = unsafe {
-        *dest_len = 0;
-        deflateInit_(s, level, crate::zlibVersion(), size_of::<Stream>() as c_int)
-    };
-    if rc != OK {
-        return rc;
-    }
-    let err = loop {
-        if stream.avail_out == 0 {
-            stream.avail_out = left.min(c_uint::MAX as usize) as c_uint;
-            left -= stream.avail_out as usize;
-        }
-        if stream.avail_in == 0 {
-            stream.avail_in = len.min(c_uint::MAX as usize) as c_uint;
-            len -= stream.avail_in as usize;
-        }
-        // SAFETY: Both cursors stay within the caller's advertised buffers.
-        // Null pointers are forwarded only with zero available bytes.
-        let rc = unsafe { stream::deflate(s, if len == 0 { 4 } else { 0 }) };
-        if rc != OK {
-            break rc;
-        }
-    };
-    // SAFETY: The writable result receives the produced length on error
-    // as well as success. Release every successful init exactly once.
+    // SAFETY: Publish zero even on initialization failure.
     unsafe {
-        *dest_len = capacity - left - stream.avail_out as usize;
-        deflateEnd(s);
+        *dest_len = 0;
     }
-    if err == 1 { OK } else { err }
+    let codec = Codec::Encode {
+        level,
+        bits: 15,
+        strategy: 0,
+    };
+    // SAFETY: The checked caller ranges remain live throughout the session.
+    let outcome = match unsafe { run(codec, source, len, dest, capacity) } {
+        Ok(result) => result,
+        Err(rc) => return rc,
+    };
+    // SAFETY: The result slot is writable by the caller's contract.
+    unsafe {
+        *dest_len = outcome.written;
+    }
+    outcome.status
 }
 
 // SAFETY: Unique zlib.h export with unsigned long lengths. The caller

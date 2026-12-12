@@ -67,7 +67,13 @@ unsafe fn header<'a>(h: *mut GzHeader) -> Option<Header<'a>> {
 // SAFETY: Unique zlib.h symbol. Caller lends a live stream or null and
 // the indicated readable input and writable output during the call.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn deflate(s: *mut Stream, flush: c_int) -> c_int {
+unsafe extern "C" fn deflate(s: *mut Stream, flush: c_int) -> c_int {
+    // SAFETY: Forward the validated ABI arguments and their original ranges.
+    unsafe { step(s, flush) }
+}
+
+// SAFETY: Requires the same stream and storage contract as deflate.
+pub(crate) unsafe fn step(s: *mut Stream, flush: c_int) -> c_int {
     // SAFETY: Validate private state and cursors before constructing the
     // driver. Initialize the reachable overlay prefix before borrowing as bytes.
     unsafe {

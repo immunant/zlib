@@ -7,4 +7,5 @@ pub mod crc;
 pub mod deflate;
 pub mod gzip;
 pub mod inflate;
+pub mod one_shot;
 pub mod stream;

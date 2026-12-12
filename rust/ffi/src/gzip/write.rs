@@ -1,6 +1,6 @@
 //! Buffered and direct gzip output adapted from gzwrite.c.
 use super::*;
-use crate::deflate::{deflate, deflateEnd, deflateInit2_, deflateParams, deflateReset};
+use crate::deflate;
 
 impl File {
     fn init_write(&mut self) -> bool {
@@ -19,16 +19,8 @@ impl File {
             if self.direct == 0 {
                 let output = libc::malloc(self.want as usize).cast::<u8>();
                 if output.is_null()
-                    || deflateInit2_(
-                        &raw mut self.stream,
-                        self.level,
-                        8,
-                        31,
-                        8,
-                        self.strategy,
-                        crate::zlibVersion(),
-                        size_of::<Stream>() as c_int,
-                    ) != OK
+                    || deflate::start(&raw mut self.stream, self.level, 8, 31, 8, self.strategy)
+                        != OK
                 {
                     libc::free(output.cast());
                     libc::free(input.cast());
@@ -87,7 +79,7 @@ impl File {
                 if self.stream.avail_in == 0 && flush == 0 {
                     return true;
                 }
-                deflateReset(&raw mut self.stream);
+                deflate::restart(&raw mut self.stream);
                 self.reset = 0;
             }
             let mut rc = OK;
@@ -107,7 +99,7 @@ impl File {
                     }
                 }
                 let before = self.stream.avail_out;
-                rc = deflate(&raw mut self.stream, flush);
+                rc = deflate::step(&raw mut self.stream, flush);
                 if rc == STREAM_ERROR {
                     self.error(STREAM_ERROR, c"internal error: deflate stream corrupt");
                     return false;
@@ -159,7 +151,7 @@ impl File {
         if self.size != 0 && self.direct == 0 {
             // SAFETY: A non-direct initialized writer owns one encoder.
             unsafe {
-                deflateEnd(&raw mut self.stream);
+                deflate::end(&raw mut self.stream);
             }
         }
         rc
@@ -359,7 +351,7 @@ extern "C" fn gzsetparams(file: Option<&mut File>, level: c_int, strategy: c_int
         // SAFETY: Only gzip writers with a live initialized encoder reach
         // this point. Both cursors refer to storage owned by this handle.
         unsafe {
-            deflateParams(&raw mut f.stream, level, strategy);
+            deflate::params(&raw mut f.stream, level, strategy);
         }
     }
     f.level = level;

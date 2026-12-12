@@ -15,55 +15,24 @@ unsafe extern "C" fn uncompress2_z(
         return STREAM_ERROR;
     }
     // SAFETY: Both length pointers were checked and are readable by contract.
-    let (mut len, mut left) = unsafe { (*source_len, *dest_len) };
+    let (len, left) = unsafe { (*source_len, *dest_len) };
     if (len != 0 && source.is_null()) || (left != 0 && dest.is_null()) {
         return STREAM_ERROR;
     }
-    let mut stream = Stream {
-        next_in: source,
-        ..Stream::default()
+    let mut dummy = 0;
+    let dest = if dest.is_null() { &raw mut dummy } else { dest };
+    let codec = Codec::Decode { bits: 15 };
+    // SAFETY: The checked caller ranges remain live throughout the session.
+    let outcome = match unsafe { run(codec, source, len, dest, left) } {
+        Ok(result) => result,
+        Err(rc) => return rc,
     };
-    let s = &raw mut stream;
-    // SAFETY: The local stream has initialized allocator fields and a
-    // stable address until inflateEnd. The version and size match our ABI.
-    let rc = unsafe { inflateInit_(s, crate::zlibVersion(), size_of::<Stream>() as c_int) };
-    if rc != OK {
-        return rc;
-    }
-    let mut dummy = 0u8;
-    stream.next_out = if dest.is_null() { &raw mut dummy } else { dest };
-    let max = (c_uint::MAX as usize).min(isize::MAX as usize);
-    let err = loop {
-        if stream.avail_out == 0 {
-            stream.avail_out = left.min(max) as c_uint;
-            left -= stream.avail_out as usize;
-        }
-        if stream.avail_in == 0 {
-            stream.avail_in = len.min(max) as c_uint;
-            len -= stream.avail_in as usize;
-        }
-        // SAFETY: Each call receives bounded portions of the caller buffers.
-        // With a null destination the dummy byte has zero writable capacity.
-        let rc = unsafe { inflate(s, 0) };
-        if rc != OK {
-            break rc;
-        }
-    };
-    len += stream.avail_in as usize;
-    left += stream.avail_out as usize;
-    // SAFETY: Lengths are writable and the stream owns its allocations.
-    // Update counts in C order, including on failure.
+    // SAFETY: Publish in C order, including when length slots coincide.
     unsafe {
-        *source_len = (*source_len).wrapping_sub(len);
-        *dest_len = (*dest_len).wrapping_sub(left);
-        inflateEnd(s);
+        *source_len = outcome.read;
+        *dest_len = (*dest_len).wrapping_sub(left - outcome.written);
     }
-    match err {
-        1 => OK,
-        2 => DATA_ERROR,
-        -5 if len == 0 => DATA_ERROR,
-        _ => err,
-    }
+    outcome.status
 }
 
 // SAFETY: Unique zlib.h export. Same buffer contract as uncompress2_z,

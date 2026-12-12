@@ -161,7 +161,7 @@ unsafe extern "C" fn deflateCopy(dest: *mut Stream, source: *mut Stream) -> c_in
         ptr::copy_nonoverlapping(state, p, 1);
         (*p).owner = dest;
         if !allocate_buffers(dest, p) {
-            deflateEnd(dest);
+            end(dest);
             return MEM_ERROR;
         }
         let high = state.encoder.high_water as usize;

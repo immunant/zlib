@@ -17,3 +17,58 @@ fn failed_requests_preserve_order_and_ownership() {
         assert_eq!(expected.next(), None);
     }
 }
+
+#[test]
+fn chunking_and_finalization() {
+    use crate::one_shot::*;
+    struct Simulated {
+        calls: usize,
+        ended: bool,
+    }
+    impl Session for Simulated {
+        fn start(&mut self, _: Codec) -> i32 {
+            OK
+        }
+        fn step(&mut self, available: &mut Available, flush: i32) -> i32 {
+            self.calls += 1;
+            if self.calls == 1 {
+                assert_eq!(available.input, u32::MAX);
+                assert_eq!(flush, 0);
+                available.input = 0;
+                available.output -= 1;
+                OK
+            } else {
+                assert_eq!(
+                    *available,
+                    Available {
+                        input: 7,
+                        output: 2
+                    }
+                );
+                assert_eq!(flush, 4);
+                available.input = 0;
+                END
+            }
+        }
+        fn end(&mut self) {
+            assert!(!self.ended);
+            self.ended = true;
+        }
+    }
+    let Some(len) = (u32::MAX as usize).checked_add(7) else {
+        return;
+    };
+    let mut session = Simulated {
+        calls: 0,
+        ended: false,
+    };
+    let result = Codec::Encode {
+        level: 6,
+        bits: 15,
+        strategy: 0,
+    }
+    .run(&mut session, len, 3)
+    .unwrap();
+    assert_eq!((result.status, result.read, result.written), (OK, len, 1));
+    assert!(session.ended);
+}

@@ -539,7 +539,7 @@ unsafe fn close(p: *mut File, mode: i32) -> i32 {
             OK
         };
         if f.mode == READ && f.size != 0 {
-            crate::inflate::inflateEnd(&raw mut f.stream);
+            crate::inflate::end(&raw mut f.stream);
         }
         libc::free(f.output.cast());
         libc::free(f.input.cast());

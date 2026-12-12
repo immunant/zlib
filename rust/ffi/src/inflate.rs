@@ -86,7 +86,7 @@ unsafe extern "C" fn inflateInit_(s: *mut Stream, version: *const c_char, size: 
 // SAFETY: Unique inflateInit2_ export. The caller provides the zlib.h
 // initialization contract, including suitably aligned allocator storage.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn inflateInit2_(
+unsafe extern "C" fn inflateInit2_(
     s: *mut Stream,
     bits: c_int,
     version: *const c_char,
@@ -96,6 +96,13 @@ pub(crate) unsafe extern "C" fn inflateInit2_(
     if !unsafe { compatible(version, size) } {
         return VERSION_ERROR;
     }
+
+    // SAFETY: Forward the validated ABI arguments and their original ranges.
+    unsafe { start(s, bits) }
+}
+
+// SAFETY: Requires the same stream and storage contract as inflateInit2_.
+pub(crate) unsafe fn start(s: *mut Stream, bits: c_int) -> c_int {
     if s.is_null() {
         return STREAM_ERROR;
     }
@@ -136,7 +143,13 @@ unsafe extern "C" fn inflateResetKeep(s: *mut Stream) -> c_int {
 
 // SAFETY: Unique inflateReset export. Requires an initialized stream or null.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn inflateReset(s: *mut Stream) -> c_int {
+unsafe extern "C" fn inflateReset(s: *mut Stream) -> c_int {
+    // SAFETY: Forward the validated ABI arguments and their original ranges.
+    unsafe { restart(s) }
+}
+
+// SAFETY: Requires the same stream and storage contract as inflateReset.
+pub(crate) unsafe fn restart(s: *mut Stream) -> c_int {
     // SAFETY: checked validates the owner and exclusive state before reset.
     unsafe {
         let Some(state) = checked(s) else {
@@ -161,7 +174,13 @@ unsafe extern "C" fn inflateReset2(s: *mut Stream, bits: c_int) -> c_int {
 
 // SAFETY: Unique inflateEnd export. The stream must still own its state.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn inflateEnd(s: *mut Stream) -> c_int {
+unsafe extern "C" fn inflateEnd(s: *mut Stream) -> c_int {
+    // SAFETY: Forward the validated ABI arguments and their original ranges.
+    unsafe { end(s) }
+}
+
+// SAFETY: Requires the same stream and storage contract as inflateEnd.
+pub(crate) unsafe fn end(s: *mut Stream) -> c_int {
     // SAFETY: Validate before taking ownership. Release the optional window
     // first, then state itself, leaving no live state pointer on the stream.
     unsafe {
@@ -463,7 +482,13 @@ unsafe fn put_header(h: *mut GzHeader, event: Header<'_>) {
 // readable input and writable output of the advertised lengths. Input must
 // remain readable until consumed. Private state is separate from both.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn inflate(s: *mut Stream, flush: c_int) -> c_int {
+unsafe extern "C" fn inflate(s: *mut Stream, flush: c_int) -> c_int {
+    // SAFETY: Forward the validated ABI arguments and their original ranges.
+    unsafe { step(s, flush) }
+}
+
+// SAFETY: Requires the same stream and storage contract as inflate.
+pub(crate) unsafe fn step(s: *mut Stream, flush: c_int) -> c_int {
     // SAFETY: The caller lends the stream and private state exclusively.
     let Some(state) = (unsafe { checked(s) }) else {
         return STREAM_ERROR;

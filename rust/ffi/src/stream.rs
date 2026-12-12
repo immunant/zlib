@@ -101,3 +101,72 @@ pub unsafe fn release(s: *mut Stream, address: *mut c_void) {
     // SAFETY: State validation guarantees zfree, with its original context.
     unsafe { ((*s).zfree.unwrap())((*s).opaque, address) }
 }
+
+pub(crate) use zlib_core::one_shot::Codec;
+use zlib_core::one_shot::{Available, Session};
+
+// SAFETY: The supplied ranges are valid for their advertised lengths.
+// Construct and drive the adapter here so it cannot escape the buffer loan.
+pub(crate) unsafe fn run(
+    codec: Codec,
+    src: *const u8,
+    len: usize,
+    dst: *mut u8,
+    capacity: usize,
+) -> Result<zlib_core::one_shot::Outcome, i32> {
+    struct Local {
+        stream: Stream,
+        encoding: bool,
+    }
+    impl Session for Local {
+        fn start(&mut self, codec: Codec) -> i32 {
+            self.encoding = matches!(codec, Codec::Encode { .. });
+            // SAFETY: The local stream has initialized allocator fields
+            // and remains at a stable address through end.
+            unsafe {
+                match codec {
+                    Codec::Encode {
+                        level,
+                        bits,
+                        strategy,
+                    } => crate::deflate::start(&raw mut self.stream, level, 8, bits, 8, strategy),
+                    Codec::Decode { bits } => crate::inflate::start(&raw mut self.stream, bits),
+                }
+            }
+        }
+        fn step(&mut self, available: &mut Available, flush: i32) -> i32 {
+            self.stream.avail_in = available.input;
+            self.stream.avail_out = available.output;
+            // SAFETY: Core bounds each chunk by the remaining caller ranges.
+            let rc = unsafe {
+                if self.encoding {
+                    crate::deflate::step(&raw mut self.stream, flush)
+                } else {
+                    crate::inflate::step(&raw mut self.stream, flush)
+                }
+            };
+            available.input = self.stream.avail_in;
+            available.output = self.stream.avail_out;
+            rc
+        }
+        fn end(&mut self) {
+            // SAFETY: Core ends each successfully started session once.
+            unsafe {
+                if self.encoding {
+                    crate::deflate::end(&raw mut self.stream);
+                } else {
+                    crate::inflate::end(&raw mut self.stream);
+                }
+            }
+        }
+    }
+    let mut local = Local {
+        stream: Stream {
+            next_in: src,
+            next_out: dst,
+            ..Stream::default()
+        },
+        encoding: false,
+    };
+    codec.run(&mut local, len, capacity)
+}
