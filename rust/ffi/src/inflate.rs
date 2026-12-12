@@ -262,23 +262,30 @@ unsafe extern "C" fn inflateGetHeader(s: *mut Stream, header: *mut GzHeader) -> 
     OK
 }
 
-// SAFETY: The caller holds exclusive access to an initialized decoder.
-// Its window, when present, is a separate allocation of 1 << wbits bytes.
-unsafe fn update_window(state: &mut State, data: &[u8]) -> c_int {
-    let size = 1u32 << state.decoder.wbits;
-    if state.window.is_null() {
-        // SAFETY: checked verified the allocator. The size is at most 32768.
-        state.window = unsafe { allocate(state.owner, size, 1) }.cast();
-        if state.window.is_null() {
-            state.decoder.mode = Mode::Mem;
-            return MEM_ERROR;
+// The optional allocation is owned by the stream allocator.
+struct History<'a> {
+    owner: *mut Stream,
+    slot: &'a mut *mut u8,
+}
+impl Window for History<'_> {
+    fn history(&self, have: usize) -> &[u8] {
+        if have == 0 {
+            return &[];
         }
+        // SAFETY: whave records the initialized prefix of this window.
+        unsafe { core::slice::from_raw_parts(*self.slot, have) }
     }
-    // SAFETY: This allocation is exclusive, distinct from input, and may
-    // contain uninitialized bytes beyond the live history prefix.
-    let window = unsafe { core::slice::from_raw_parts_mut(state.window.cast(), size as usize) };
-    state.decoder.append_history(window, data);
-    OK
+    fn reserve(&mut self, size: u32) -> Option<&mut [MaybeUninit<u8>]> {
+        if self.slot.is_null() {
+            // SAFETY: The checked stream's allocator supplies exclusive storage.
+            *self.slot = unsafe { allocate(self.owner, size, 1) }.cast();
+            if self.slot.is_null() {
+                return None;
+            }
+        }
+        // SAFETY: Window configuration releases the allocation on size change.
+        Some(unsafe { core::slice::from_raw_parts_mut(self.slot.cast(), size as usize) })
+    }
 }
 
 // SAFETY: Unique zlib.h export. The caller lends a stream and a readable
@@ -315,8 +322,13 @@ unsafe extern "C" fn inflateSetDictionary(
         // whose length is bounded by 32768 even on 32-bit targets.
         unsafe { core::slice::from_raw_parts(dictionary.wrapping_add(len as usize - keep), keep) }
     };
-    // SAFETY: The checked stream owns its window and data does not alias it.
-    let rc = unsafe { update_window(state, data) };
+    let rc = state.decoder.update_window(
+        &mut History {
+            owner: s,
+            slot: &mut state.window,
+        },
+        data,
+    );
     if rc == OK {
         state.decoder.havedict = 1;
     }
@@ -473,33 +485,70 @@ pub(crate) unsafe extern "C" fn inflate(s: *mut Stream, flush: c_int) -> c_int {
     {
         return STREAM_ERROR;
     }
-    match state.decoder.mode {
-        Mode::Mem => return MEM_ERROR,
-        Mode::Sync => return STREAM_ERROR,
-        _ => {}
+    let mut io = Ranges { src, n, dst, m };
+    let mut history = History {
+        owner: s,
+        slot: &mut state.window,
+    };
+    // SAFETY: Header events update only registered fields. Cursor updates
+    // reflect the initialized prefix and precede any allocation callback.
+    unsafe {
+        state.decoder.process(
+            &mut io,
+            &mut history,
+            flush,
+            m,
+            |event| put_header(state.header, event),
+            |update| match update {
+                Update::Cursors(p, checked_output) => {
+                    (*s).next_in = src.wrapping_add(p.read);
+                    (*s).avail_in = (n - p.read) as c_uint;
+                    (*s).next_out = dst.add(p.written);
+                    (*s).avail_out = (m - p.written) as c_uint;
+                    if let Some(msg) = p.message {
+                        (*s).msg = msg.as_ptr();
+                    }
+                    if let Some(check) = p.adler {
+                        (*s).adler = check as c_ulong;
+                    }
+                    if checked_output {
+                        (*s).total_out = (*s).total_out.wrapping_add(p.written as c_ulong);
+                    }
+                }
+                Update::Totals(p, pending, kind) => {
+                    (*s).total_in = (*s).total_in.wrapping_add(p.read as c_ulong);
+                    (*s).total_out = (*s).total_out.wrapping_add(pending as c_ulong);
+                    if let Some(check) = p.adler {
+                        (*s).adler = check.into();
+                    }
+                    (*s).data_type = kind;
+                }
+            },
+        )
     }
-    let d = &mut state.decoder;
-    // SAFETY: The history prefix contains exactly whave initialized bytes.
-    // The immutable window is separate from caller input and output.
-    let window = if d.whave == 0 {
-        &[][..]
-    } else {
-        unsafe { core::slice::from_raw_parts(state.window, d.whave as usize) }
-    };
-    // SAFETY: Input is readable until consumed. Header writes may use the
-    // output buffer, so wait until they finish before borrowing output.
-    let mut p = unsafe {
-        let data = if n == 0 {
-            &[][..]
-        } else {
-            core::slice::from_raw_parts(src, n)
-        };
-        d.header(data, |event| put_header(state.header, event))
-    };
-    // In-place inflation can put compressed bytes at the far end of the
-    // output allocation. Extend the writable prefix as input is consumed.
-    loop {
-        let start = p.read;
+}
+
+use core::mem::MaybeUninit;
+use zlib_core::inflate::driver::{Buffers, Update, Window};
+
+// These ranges are lent exclusively to process for a single call.
+struct Ranges {
+    src: *const u8,
+    n: usize,
+    dst: *mut u8,
+    m: usize,
+}
+
+impl Buffers for Ranges {
+    fn input(&self, offset: usize) -> &[u8] {
+        if offset == self.n {
+            return &[];
+        }
+        // SAFETY: Only unread bytes are borrowed, disjoint from produced data.
+        unsafe { core::slice::from_raw_parts(self.src.add(offset), self.n - offset) }
+    }
+    fn split(&mut self, start: usize) -> (&[u8], &mut [MaybeUninit<u8>]) {
+        let Self { src, n, dst, m } = *self;
         let next = src.wrapping_add(start);
         let capacity = if start == n || src.wrapping_add(n).addr() <= dst.addr() {
             m
@@ -508,7 +557,7 @@ pub(crate) unsafe extern "C" fn inflate(s: *mut Stream, flush: c_int) -> c_int {
         };
         // SAFETY: These disjoint slices exclude consumed input and stop
         // before any unread bytes. Output may still be uninitialized.
-        let (input, output) = unsafe {
+        unsafe {
             (
                 if start == n {
                     &[][..]
@@ -517,89 +566,11 @@ pub(crate) unsafe extern "C" fn inflate(s: *mut Stream, flush: c_int) -> c_int {
                 },
                 core::slice::from_raw_parts_mut(dst.cast(), capacity),
             )
-        };
-        p.read = 0;
-        p = d.decode::<false>(input, output, window, flush, p);
-        p.read += start;
-        if capacity == m
-            || p.read == start
-            || p.written != capacity
-            || !matches!(d.mode, Mode::Match | Mode::Copy | Mode::Lit)
-        {
-            break;
         }
     }
-    // SAFETY: Every increment of written follows a literal, stored copy
-    // or match copied from initialized history or earlier output. The
-    // exclusive output borrow has ended and no other bytes are read.
-    let produced = unsafe { core::slice::from_raw_parts(dst, p.written) };
-    let checked_output = d.mode == Mode::Check && d.bits >= 32;
-    if checked_output {
-        d.checksum(produced, &mut p);
-    }
-    if checked_output || d.mode == Mode::Length {
-        let start = p.read;
-        // SAFETY: Only the unread input suffix is needed for the gzip length.
-        // It does not intersect the output prefix produced above.
-        let rest = if start == n {
-            &[][..]
-        } else {
-            unsafe { core::slice::from_raw_parts(src.add(start), n - start) }
-        };
-        p.read = 0;
-        d.trailer(rest, &mut p);
-        p.read += start;
-    }
-    // SAFETY: Offsets are bounded by avail_in and avail_out. Update the
-    // public cursor fields before any window allocator callback, as in C.
-    unsafe {
-        (*s).next_in = src.wrapping_add(p.read);
-        (*s).avail_in = (n - p.read) as c_uint;
-        (*s).next_out = dst.add(p.written);
-        (*s).avail_out = (m - p.written) as c_uint;
-        if let Some(msg) = p.message {
-            (*s).msg = msg.as_ptr();
-        }
-        if let Some(check) = p.adler {
-            (*s).adler = check as c_ulong;
-        }
-        if checked_output {
-            (*s).total_out = (*s).total_out.wrapping_add(p.written as c_ulong);
-        }
-    }
-    if d.mode == Mode::Dict {
-        return 2;
-    }
-    let pending = if checked_output { &[][..] } else { produced };
-    if d.wsize != 0
-        || (!pending.is_empty() && d.mode < Mode::Bad && (d.mode < Mode::Check || flush != 4))
-    {
-        // SAFETY: The checked state is exclusive. Output is separate from
-        // the private window and pending contains only initialized bytes.
-        if unsafe { update_window(state, pending) } != OK {
-            return MEM_ERROR;
-        }
-    }
-    let d = &mut state.decoder;
-    d.checksum(pending, &mut p);
-    // SAFETY: Init/reset initialized totals and the decoder exclusively
-    // owns the live stream. C unsigned counters wrap at their native width.
-    unsafe {
-        (*s).total_in = (*s).total_in.wrapping_add(p.read as c_ulong);
-        (*s).total_out = (*s).total_out.wrapping_add(pending.len() as c_ulong);
-        if let Some(check) = p.adler {
-            (*s).adler = check as c_ulong;
-        }
-        (*s).data_type = d.bits as c_int
-            + 64 * d.last as c_int
-            + 128 * c_int::from(d.mode == Mode::Type)
-            + 256 * c_int::from(matches!(d.mode, Mode::LenStart | Mode::CopyStart));
-    }
-    match d.mode {
-        Mode::Done => 1,
-        Mode::Bad => DATA_ERROR,
-        _ if flush == 4 || (p.read == 0 && pending.is_empty()) => -5,
-        _ => OK,
+    fn produced(&self, count: usize) -> &[u8] {
+        // SAFETY: The decoder writes each byte before advancing written.
+        unsafe { core::slice::from_raw_parts(self.dst, count) }
     }
 }
 
@@ -612,53 +583,34 @@ unsafe extern "C" fn inflateSync(s: *mut Stream) -> c_int {
         return STREAM_ERROR;
     };
     // SAFETY: The stream's input fields are initialized by the caller.
-    let (mut src, mut remaining) = unsafe { ((*s).next_in, (*s).avail_in as usize) };
-    if remaining == 0 && state.decoder.bits < 8 {
-        return -5;
-    }
-    if remaining != 0 && src.is_null() {
+    let (src, len) = unsafe { ((*s).next_in, (*s).avail_in as usize) };
+    if len != 0 && src.is_null() {
         return STREAM_ERROR;
     }
-    loop {
-        let n = remaining.min(isize::MAX as usize);
-        // SAFETY: The input contract supplies n readable bytes at this
-        // offset. Use an empty slice for a potentially null next_in.
-        let data = if n == 0 {
+    let (used, rc) = state.decoder.synchronize(len, |offset, n, d| {
+        // SAFETY: Each bounded chunk belongs to the unread input suffix.
+        let bytes = if n == 0 {
             &[][..]
         } else {
-            unsafe { core::slice::from_raw_parts(src, n) }
+            unsafe { core::slice::from_raw_parts(src.add(offset), n) }
         };
-        let used = state.decoder.sync(data);
-        remaining -= used;
-        src = src.wrapping_add(used);
-        if state.decoder.have == 4 || remaining == 0 {
-            break;
-        }
-    }
-    // SAFETY: The stream fields are writable. Reset clears stale history
-    // and message but synchronized streams retain both byte totals.
+        d.sync(bytes)
+    });
+    // SAFETY: Publish only consumed bytes and reset fields, preserving totals.
     unsafe {
-        (*s).next_in = src;
-        (*s).total_in = (*s)
-            .total_in
-            .wrapping_add(((*s).avail_in - remaining as c_uint) as c_ulong);
-        (*s).avail_in = remaining as c_uint;
-        if state.decoder.have != 4 {
-            return DATA_ERROR;
+        (*s).next_in = src.wrapping_add(used);
+        (*s).avail_in -= used as u32;
+        (*s).total_in = (*s).total_in.wrapping_add(used as c_ulong);
+        if rc == OK {
+            state.header = ptr::null_mut();
+            (*s).msg = ptr::null();
+            (*s).data_type = 0;
+            if state.decoder.wrap != 0 {
+                (*s).adler = (state.decoder.wrap & 1) as c_ulong;
+            }
         }
-        let flags = state.decoder.flags;
-        state.decoder.wrap = if flags == -1 {
-            0
-        } else {
-            state.decoder.wrap & !4
-        };
-        let totals = ((*s).total_in, (*s).total_out);
-        reset(state, false);
-        ((*s).total_in, (*s).total_out) = totals;
-        state.decoder.flags = flags;
-        state.decoder.mode = Mode::Type;
     }
-    OK
+    rc
 }
 
 mod back;

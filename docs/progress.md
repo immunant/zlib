@@ -24,5 +24,10 @@ Core drives deflate framing, flushes, pending output and compression.
 A safe in-memory test finishes with one byte per call. Commit and
 milestone matrices and two differential seeds passed. 110 workloads
 averaged 0.85312× with RSS at most 1.04371× (build/refactor3*.log).
-Next extract inflate and callback scheduling, one-shot calls and gzip
-policy. Lifecycle cleanup and full acceptance remain pending.
+
+Safe inflate drives in-place decoding, history updates, sync and callback
+scheduling. A simulated callback rejects the last partial window.
+Commit and milestone matrices, ABI checks and three seeds passed.
+143 benchmarks averaged 0.66763× runtime with maximum RSS 1.00996×
+(build/refactor4*.log). Next extract one-shot calls and gzip policy.
+Lifecycle cleanup and full acceptance remain pending.

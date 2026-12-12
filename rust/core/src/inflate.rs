@@ -235,3 +235,5 @@ impl Inflate {
 
 #[cfg(test)]
 mod tests;
+
+pub mod driver;

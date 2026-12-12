@@ -70,37 +70,58 @@ unsafe extern "C" fn inflateBack(
     if window.is_null() || size == 0 {
         return STREAM_ERROR;
     }
-    d.reset(true);
-    d.mode = Mode::TypeDo;
-    d.whave = 0;
     // SAFETY: The stream is writable. A null next_in permits uninitialized
     // avail_in and causes the first input to be requested from the callback.
-    let (mut next, mut have) = unsafe {
+    let (next, have) = unsafe {
         (*s).msg = ptr::null();
         let next = (*s).next_in;
         (next, if next.is_null() { 0 } else { (*s).avail_in })
     };
-    let mut written = 0;
-    let mut need_input = have == 0;
-    let mut rc = loop {
-        if need_input {
-            let Some(pull) = input else {
-                break STREAM_ERROR;
-            };
-            // SAFETY: The live callback has writable storage for next and
-            // supplies a separate readable input buffer on success.
-            have = unsafe { pull(in_desc, &mut next) };
-            if have == 0 || next.is_null() {
-                next = ptr::null();
-                have = 0;
-                break -5;
-            }
+
+    d.back(
+        have,
+        &mut Adapter {
+            s,
+            input,
+            in_desc,
+            output,
+            out_desc,
+            window,
+            size,
+            next,
+        },
+    )
+}
+
+struct Adapter {
+    s: *mut Stream,
+    input: Option<Input>,
+    in_desc: *mut c_void,
+    output: Option<Output>,
+    out_desc: *mut c_void,
+    window: *mut u8,
+    size: usize,
+    next: *const u8,
+}
+
+impl zlib_core::inflate::driver::Callbacks for Adapter {
+    fn pull(&mut self) -> Option<u32> {
+        let pull = self.input?;
+        // SAFETY: The live callback supplies readable bytes until the next pull.
+        let n = unsafe { pull(self.in_desc, &mut self.next) };
+        if n == 0 || self.next.is_null() {
+            self.next = ptr::null();
+            Some(0)
+        } else {
+            Some(n)
         }
-        let n = (have as usize).min(isize::MAX as usize);
+    }
+    fn buffers(&mut self, n: usize) -> (&[u8], &mut [MaybeUninit<u8>]) {
+        let (next, window, size) = (self.next, self.window, self.size);
         // SAFETY: Nonempty input is valid until the next pull. The separate
         // window remains exclusively lent during decode and may initially
         // contain uninitialized bytes. No slice borrow spans a callback.
-        let (src, dst) = unsafe {
+        unsafe {
             (
                 if n == 0 {
                     &[][..]
@@ -109,17 +130,10 @@ unsafe extern "C" fn inflateBack(
                 },
                 core::slice::from_raw_parts_mut(window.cast(), size),
             )
-        };
-        let result = d.decode::<true>(
-            src,
-            dst,
-            &[],
-            0,
-            Progress {
-                written,
-                ..Progress::default()
-            },
-        );
+        }
+    }
+    fn advance(&mut self, result: &Progress, have: u32) {
+        let (s, next, window, size) = (self.s, self.next, self.window, self.size);
         // SAFETY: The C implementation publishes the fast path's cursors
         // before resuming the ordinary loop. All offsets are in bounds.
         unsafe {
@@ -133,52 +147,21 @@ unsafe extern "C" fn inflateBack(
                 (*s).msg = msg.as_ptr();
             }
         }
-        next = next.wrapping_add(result.read);
-        have -= result.read as c_uint;
-        written = result.written;
-        if d.mode == Mode::Done {
-            break 1;
-        }
-        if d.mode == Mode::Bad {
-            break DATA_ERROR;
-        }
-        // Stored blocks pull before requesting room. Literals and matches
-        // have already consumed their codes and need room first.
-        if written == size
-            && (matches!(d.mode, Mode::Lit | Mode::Match) || (d.mode == Mode::Copy && have != 0))
-        {
-            written = 0;
-            d.whave = d.wsize;
-            let Some(push) = output else {
-                break STREAM_ERROR;
-            };
-            // SAFETY: The entire window has been initialized. The descriptor
-            // stays live and the callback must leave the history unchanged.
-            if unsafe { push(out_desc, window, d.wsize) } != 0 {
-                break -5;
-            }
-            need_input = false;
-        } else {
-            need_input = have == 0;
-        }
-    };
-    if written != 0 {
-        let Some(push) = output else {
-            return STREAM_ERROR;
-        };
-        // SAFETY: Only the initialized output prefix is given to the final
-        // callback, including partial output on input or format errors.
-        if unsafe { push(out_desc, window, written as c_uint) } != 0 && rc == 1 {
-            rc = -5;
+
+        self.next = next.wrapping_add(result.read);
+    }
+    fn push(&mut self, count: u32) -> Option<bool> {
+        let push = self.output?;
+        // SAFETY: The decoder initialized count bytes. The callback preserves history.
+        Some(unsafe { push(self.out_desc, self.window, count) } == 0)
+    }
+    fn finish(&mut self, remaining: u32) {
+        // SAFETY: The stream remains writable throughout callback processing.
+        unsafe {
+            (*self.s).next_in = self.next;
+            (*self.s).avail_in = remaining;
         }
     }
-    // SAFETY: The stream remains writable and next/have describe the
-    // remaining input or null and zero after an input callback failure.
-    unsafe {
-        (*s).next_in = next;
-        (*s).avail_in = have;
-    }
-    rc
 }
 
 // SAFETY: Unique zlib.h entry. The initialized stream owns one opaque
