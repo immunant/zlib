@@ -7,14 +7,19 @@ remain unverified.
 
 Built the isolated C reference. Static, shared, 64-bit and infcover tests
 passed ([log](../build/reference/current/build.log)). Five [benchmark
-harness](../bench/README.md) tests passed. The 20-configuration C-only
-control passed 720 decompressions on the three commit inputs.
+harness](../bench/README.md) tests passed. The [baseline](../bench/baseline/)
+and [repeat](../build/bench-2s0xw3aw/summary.json) covered 132 workloads
+each. Latest C vs C runtime was 0.99893× (95% CI 0.99878–0.99906×) and
+worst peak RSS 1.02862×. Use 32 pairs to balance the observed run-order
+effect. Both controls met the noise requirement.
 
-[Baseline](../bench/baseline/summary.json) over 132 workloads gave 0.99939×
-runtime (95% CI 0.99916–0.99954×) and at most 1.03919× peak RSS, C vs C.
-Use 32 pairs instead of 31 to balance the observed run-order effect.
-Raw measurements and build metadata are in the baseline directory.
+[Matrix](../zlib-cross-matrix/README.md) checks loaded libraries and
+compressed bytes and supports incomplete codecs. Four harness regression
+tests passed. C-only controls passed the [20-config](../build/matrix/commit.log)
+and [200-config](../build/matrix/milestone.log) tiers, including 2,200 byte
+comparisons and 26,400 decompressions in the latter.
 
-Next finish the matrix driver checks and confirm the balanced baseline.
-No translation has begun. All Rust functionality, coverage, ABI checks,
-differential testing and Rust benchmarks are pending. No known blockers.
+Next create the Cargo workspace, stage the first Linux library and
+differentially verify ABI utilities and checksums. No Rust code yet.
+All Rust coverage, ABI, differential tests and benchmarks are pending
+until their APIs exist. No known blockers.

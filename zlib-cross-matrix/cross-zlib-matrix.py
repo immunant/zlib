@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
@@ -76,6 +77,18 @@ def csv_ints(text: str) -> list[int]:
 
 
 def discover_files(root: Path, recursive: bool) -> list[Path]:
+    manifest = root / "SHA1SUM"
+    if manifest.is_file() and not recursive:
+        files = []
+        for line in manifest.read_text().splitlines():
+            checksum, name = line.split()
+            path = root / name
+            if path.is_symlink() or hashlib.sha1(path.read_bytes()).hexdigest() != checksum:
+                raise RuntimeError(f"corpus checksum mismatch: {name}")
+            files.append(path)
+        if not files or len(set(files)) != len(files):
+            raise RuntimeError("empty or duplicate corpus manifest")
+        return sorted(files)
     iterator: Iterable[Path] = root.rglob("*") if recursive else root.iterdir()
     files = sorted(path for path in iterator if path.is_file() and not path.is_symlink())
     if not files:
@@ -269,9 +282,11 @@ def preserve_failure(
     compressed: Path | None,
     output: Path | None,
     reason: str,
+    dictionary: Path,
+    reference_output: Path | None = None,
 ) -> None:
     digest = hashlib.sha256(
-        (str(source) + producer.name + str(consumer) + config.name + reason).encode()
+        repr((source, producer.name, consumer, config, decompression, reason)).encode()
     ).hexdigest()[:16]
     destination = root / digest
     destination.mkdir(parents=True, exist_ok=True)
@@ -280,6 +295,10 @@ def preserve_failure(
         shutil.copy2(compressed, destination / "compressed")
     if output is not None and output.exists():
         shutil.copy2(output, destination / "output")
+    if reference_output is not None:
+        shutil.copy2(reference_output, destination / "reference.bin")
+    if config.dictionary == "preset":
+        shutil.copy2(dictionary, destination / "dictionary.bin")
     metadata = {
         "source": str(source),
         "producer": producer.name,
@@ -299,7 +318,11 @@ def main() -> int:
         description="Cross-test two zlib implementations over a parameter matrix."
     )
     parser.add_argument("corpus", type=Path)
-    parser.add_argument("--target-driver", type=Path, required=True)
+    parser.add_argument("--target-driver", type=Path)
+    parser.add_argument("--mode", choices=("both", "c-only", "inflate", "deflate"),
+                        default="both")
+    parser.add_argument("--commit-subset", action="store_true")
+    parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--reference-driver", type=Path, required=True)
     parser.add_argument("--recursive", action="store_true")
     parser.add_argument("--levels", type=csv_ints, default=csv_ints("0,1,6,9"))
@@ -367,18 +390,38 @@ def main() -> int:
     if not corpus.is_dir():
         parser.error(f"not a directory: {corpus}")
 
-    implementations = [
-        Implementation("target", args.target_driver.resolve()),
-        Implementation("reference", args.reference_driver.resolve()),
-    ]
-    for impl in implementations:
+    reference = Implementation("reference", args.reference_driver.resolve())
+    if args.mode == "c-only":
+        if args.target_driver:
+            parser.error("C-only controls take no target driver")
+        target = Implementation("control", reference.driver)
+        print("C-only control (no Rust results)")
+    else:
+        if args.target_driver is None:
+            parser.error("a Rust target driver is required")
+        target = Implementation("target", args.target_driver.resolve())
+    producers = [reference] if args.mode == "inflate" else [reference, target]
+    consumers = [reference] if args.mode == "deflate" else [reference, target]
+    identities = []
+    for impl in (reference, target):
         if not impl.driver.is_file() or not os.access(impl.driver, os.X_OK):
             parser.error(f"driver is not executable: {impl.driver}")
+        identity = subprocess.check_output([impl.driver, "--identity"], text=True).strip()
+        if not identity or not Path(identity).is_file():
+            parser.error(f"{impl.name} did not identify its library")
+        identities.append(Path(identity))
+        print(f"{impl.name}: {identity}")
+    if args.mode != "c-only" and hash_file(identities[0]) == hash_file(identities[1]):
+        parser.error("target library is identical to reference")
 
     try:
         files = discover_files(corpus, args.recursive)
     except RuntimeError as exc:
         parser.error(str(exc))
+    if args.commit_subset:
+        files = [f for f in files if f.name in ("alice29.txt", "fields.c", "ptt5")]
+        if len(files) != 3:
+            parser.error("incomplete commit subset")
 
     configs = generate_configs(args)
     if not configs:
@@ -400,8 +443,8 @@ def main() -> int:
         )
     ]
 
-    compression_runs = len(files) * len(configs) * len(implementations)
-    decompression_runs = compression_runs * len(implementations) * len(decompression_configs)
+    compression_runs = len(files) * len(configs) * len(producers)
+    decompression_runs = compression_runs * len(consumers) * len(decompression_configs)
     print(f"files:                 {len(files)}")
     print(f"compression configs:   {len(configs)}")
     print(f"compression runs:      {compression_runs}")
@@ -412,10 +455,54 @@ def main() -> int:
 
     counts: dict[tuple[str, str], Counts] = {
         (producer.name, consumer.name): Counts()
-        for producer in implementations
-        for consumer in implementations
+        for producer in producers
+        for consumer in consumers
     }
 
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
+    jobs = min(args.jobs, len(configs))
+    comparisons = mismatches = 0
+
+    def partition(index):
+        # Slice only after sampling. All partitions use the same file order
+        # and preset dictionary, and each owns its temporary files.
+        return run_partition(args, files, configs[index::jobs],
+                             decompression_configs, producers, consumers)
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        for results, compared, different in pool.map(partition, range(jobs)):
+            comparisons += compared
+            mismatches += different
+            for key, result in results.items():
+                counts[key].passed += result.passed
+                counts[key].failed += result.failed
+
+    print("\nproducer -> consumer        passed     failed")
+    print(f"compressed byte comparisons: {comparisons}, mismatches: {mismatches}")
+    total_failed = mismatches
+    for key, result in sorted(counts.items()):
+        print(f"{key[0]:9} -> {key[1]:9} {result.passed:10d} {result.failed:10d}")
+        total_failed += result.failed
+
+    if total_failed:
+        print(f"FAILED: {total_failed} checks", file=sys.stderr)
+        return 1
+    print("PASSED")
+    return 0
+
+
+def run_partition(args, files, configs, decompression_configs, producers, consumers):
+    corpus = args.corpus.resolve()
+    reference = producers[0]
+    counts: dict[tuple[str, str], Counts] = {
+        (producer.name, consumer.name): Counts()
+        for producer in producers
+        for consumer in consumers
+    }
+
+    mismatches = 0
+    comparisons = 0
     with tempfile.TemporaryDirectory(prefix="cross-zlib-") as temporary:
         temp = Path(temporary)
         dictionary = temp / "dictionary.bin"
@@ -424,11 +511,13 @@ def main() -> int:
         for file_number, source in enumerate(files, 1):
             expected_size = source.stat().st_size
             expected_hash = hash_file(source)
-            print(f"[{file_number}/{len(files)}] {source.relative_to(corpus)}")
+            if args.jobs == 1:
+                print(f"[{file_number}/{len(files)}] {source.relative_to(corpus)}")
 
-            for config_number, config in enumerate(configs, 1):
-                for producer in implementations:
-                    compressed = temp / "compressed.bin"
+            for config in configs:
+                reference_output = None
+                for producer in producers:
+                    compressed = temp / f"{producer.name}.bin"
                     error = run_filter(
                         compression_command(producer, config, dictionary),
                         source,
@@ -451,14 +540,30 @@ def main() -> int:
                                 compressed,
                                 None,
                                 error,
+                                dictionary,
                             )
-                        for consumer in implementations:
+                        for consumer in consumers:
                             counts[(producer.name, consumer.name)].failed += len(
                                 decompression_configs
                             )
                         continue
 
-                    for consumer in implementations:
+                    if producer == reference:
+                        reference_output = compressed
+                    elif reference_output is not None:
+                        comparisons += 1
+                        if compressed.read_bytes() != reference_output.read_bytes():
+                            mismatches += 1
+                            reason = "compressed bytes differ"
+                            print(f"FAIL {source.name} {config.name}: {reason}", file=sys.stderr)
+                            if args.keep_failures is not None:
+                                preserve_failure(
+                                    args.keep_failures, source, producer, None,
+                                    config, None, compressed, None, reason, dictionary,
+                                    reference_output,
+                                )
+
+                    for consumer in consumers:
                         for decompression in decompression_configs:
                             output = temp / "output.bin"
                             error = run_filter(
@@ -506,19 +611,10 @@ def main() -> int:
                                         compressed,
                                         output,
                                         error,
+                                        dictionary,
                                     )
 
-    print("\nproducer -> consumer        passed     failed")
-    total_failed = 0
-    for key, result in sorted(counts.items()):
-        print(f"{key[0]:9} -> {key[1]:9} {result.passed:10d} {result.failed:10d}")
-        total_failed += result.failed
-
-    if total_failed:
-        print(f"FAILED: {total_failed} checks", file=sys.stderr)
-        return 1
-    print("PASSED")
-    return 0
+    return counts, comparisons, mismatches
 
 
 if __name__ == "__main__":

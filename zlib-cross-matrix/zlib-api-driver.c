@@ -1,3 +1,6 @@
+#ifdef EXPECT_ZLIB
+#define _GNU_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <limits.h>
@@ -5,6 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <zlib.h>
+#ifdef EXPECT_ZLIB
+#include "verify-loaded.h"
+#endif
 
 struct options {
     int compress;
@@ -181,6 +187,7 @@ static int write_all(const unsigned char *data, size_t length) {
     return 0;
 }
 
+#ifndef MATRIX_INFLATE_ONLY
 static int compress_stream(const struct options *o) {
     z_stream stream;
     unsigned char *input = NULL, *output = NULL, *dictionary = NULL;
@@ -301,6 +308,9 @@ done:
     return ret;
 }
 
+#endif
+
+#ifndef MATRIX_DEFLATE_ONLY
 static int decompress_stream(const struct options *o) {
     z_stream stream;
     unsigned char *input = NULL, *output = NULL, *dictionary = NULL;
@@ -403,8 +413,34 @@ done:
     return ret;
 }
 
+#endif
+
 int main(int argc, char **argv) {
+#ifdef EXPECT_ZLIB
+#ifndef MATRIX_INFLATE_ONLY
+    VERIFY_LOADED(deflateInit2_);
+    VERIFY_LOADED(deflateSetDictionary);
+    VERIFY_LOADED(deflate);
+    VERIFY_LOADED(deflateEnd);
+#endif
+#ifndef MATRIX_DEFLATE_ONLY
+    VERIFY_LOADED(inflateInit2_);
+    VERIFY_LOADED(inflateSetDictionary);
+    VERIFY_LOADED(inflate);
+    VERIFY_LOADED(inflateEnd);
+#endif
+    if (argc == 2 && strcmp(argv[1], "--identity") == 0) {
+        puts(EXPECT_ZLIB);
+        return 0;
+    }
+#endif
     struct options options = parse_options(argc, argv);
+#ifndef MATRIX_INFLATE_ONLY
     if (options.compress) return compress_stream(&options);
-    return decompress_stream(&options);
+#endif
+#ifndef MATRIX_DEFLATE_ONLY
+    if (!options.compress) return decompress_stream(&options);
+#endif
+    usage(argv[0]);
+    return 2;
 }
