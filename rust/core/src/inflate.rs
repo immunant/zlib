@@ -172,3 +172,66 @@ impl Inflate {
         self.whave = self.wsize.min(self.whave + data.len() as u32);
     }
 }
+
+// Preserve a partial 00 00 ff ff marker across input boundaries.
+fn sync_search(have: &mut u32, data: &[u8]) -> usize {
+    const MARKER: [u8; 4] = [0, 0, 255, 255];
+    if *have == 4 {
+        return 0;
+    }
+    // Only matches beginning before this slice need the previous state.
+    let mut previous = *have as usize;
+    while previous != 0 {
+        let n = (4 - previous).min(data.len());
+        if data[..n] == MARKER[previous..previous + n] {
+            *have = (previous + n) as u32;
+            return n;
+        }
+        // Of the three possible prefixes only 00 00 has a proper suffix
+        // that can itself begin another match.
+        previous = usize::from(previous == 2);
+    }
+    // Test eight possible starts in parallel. A zero byte in candidates
+    // means both leading bytes are zero and both trailing bytes are ff.
+    // Native endianness works because the test spans all eight lanes.
+    let mut skip = 0;
+    while let Some(group) = data[skip..].first_chunk::<11>() {
+        let word = |at: usize| u64::from_ne_bytes(group[at..at + 8].try_into().unwrap());
+        let candidates = word(0) | word(1) | !word(2) | !word(3);
+        if candidates.wrapping_sub(0x0101010101010101) & !candidates & 0x8080808080808080 != 0 {
+            break;
+        }
+        skip += 8;
+    }
+    if let Some(pos) = data[skip..].windows(4).position(|word| word == MARKER) {
+        *have = 4;
+        return skip + pos + 4;
+    }
+    *have = if data.ends_with(&MARKER[..3]) {
+        3
+    } else if data.ends_with(&MARKER[..2]) {
+        2
+    } else {
+        u32::from(data.last() == Some(&0))
+    };
+    data.len()
+}
+
+impl Inflate {
+    /// Discard the partial byte before searching the buffered whole bytes.
+    /// These bytes were already charged to total_in by inflate.
+    pub fn sync(&mut self, data: &[u8]) -> usize {
+        if self.mode != Mode::Sync {
+            self.mode = Mode::Sync;
+            let bytes = (self.hold >> (self.bits & 7)).to_le_bytes();
+            self.have = 0;
+            sync_search(&mut self.have, &bytes[..self.bits as usize / 8]);
+            self.hold = 0;
+            self.bits = 0;
+        }
+        sync_search(&mut self.have, data)
+    }
+}
+
+#[cfg(test)]
+mod tests;

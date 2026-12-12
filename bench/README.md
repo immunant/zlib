@@ -82,3 +82,9 @@ and every used entry for 3,861 fixed, dynamic and malformed cases before
 timing 12 passes per batch with the usual paired settings. Each builder
 uses caller-provided storage. See the printed directory for input, output,
 metadata and result.json. This microbenchmark does not measure decoding.
+
+The supplemental `--ops inflate-sync` appends a full-flush marker to
+each corpus file and scans 32 KiB chunks until the first marker. Compare
+the consumed byte count at recovery. The batch count is 8 MiB divided
+by the original file length, rounded up. Files with embedded markers
+can finish earlier.

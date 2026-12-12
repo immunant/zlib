@@ -85,6 +85,7 @@ def cases(worker, ref, files, ops, scratch):
             ("adler32", None, (0,)),
             ("crc32", None, (0,)),
             ("inflate-dict", None, (0,)),
+            ("inflate-sync", None, (0,)),
         ]:
             if encode not in ops and decode not in ops:
                 continue
@@ -150,7 +151,10 @@ def measure(worker, libs, args, count, settings):
         medians_ns=medians,
         rss_kib=rss,
         allocator_peak_bytes=(
-            allocated if args[0] in ("deflate", "inflate", "inflate-init", "inflate-dict") else None
+            allocated
+            if args[0]
+            in ("deflate", "inflate", "inflate-init", "inflate-dict", "inflate-sync")
+            else None
         ),
         runtime=medians[1] / medians[0],
         memory=rss[1] / rss[0],
@@ -221,7 +225,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", type=Path)
     parser.add_argument(
-        "--ops", nargs="+", choices=(*OPS, "inflate-init", "inflate-dict"), default=list(OPS)
+        "--ops",
+        nargs="+",
+        choices=(*OPS, "inflate-init", "inflate-dict", "inflate-sync"),
+        default=list(OPS),
     )
     parser.add_argument(
         "--calibrate", action="store_true", help="derive new C-only batch settings"
@@ -268,6 +275,8 @@ def main():
                 batch = 320_000
             elif args[0] == "inflate-dict":
                 batch = 6000
+            elif args[0] == "inflate-sync":
+                batch = math.ceil(8388608 / args[2].stat().st_size)
             else:
                 batch = settings["batches"][name]
             result = measure(worker, libs, args, batch, settings)

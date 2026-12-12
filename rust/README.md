@@ -37,7 +37,7 @@ Run `make -C zlib-cross-matrix commit MODE=inflate` to decompress C
 streams using both implementations. Use `milestone` in place of `commit`
 for the 200-configuration corpus sample. The [benchmark](../bench/README.md)
 can run `--ops inflate adler32 crc32` and the supplemental
-`--ops inflate-init inflate-dict` against the staged library.
+`--ops inflate-init inflate-dict inflate-sync` against the staged library.
 
 The differential inflate client replays pinned C streams, input mutations,
 truncations, random bytes and public test vectors from infcover.c. It also

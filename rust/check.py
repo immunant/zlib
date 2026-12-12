@@ -38,6 +38,7 @@ IMPLEMENTED = {
     "inflatePrime",
     "inflateMark",
     "inflateSyncPoint",
+    "inflateSync",
     "inflateCodesUsed",
     "inflateGetHeader",
     "inflateSetDictionary",
@@ -197,7 +198,7 @@ def replay(name, candidate=OUT):
         print(f"{name}: {len(logs[0].read_bytes().splitlines())} identical trace lines")
 
 
-CLIENTS = ("checksums", "lifecycle", "inflate")
+CLIENTS = ("checksums", "lifecycle", "inflate", "sync")
 
 
 if __name__ == "__main__":

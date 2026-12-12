@@ -43,6 +43,7 @@ DECLARE(inflateInit2_);
 DECLARE(inflate);
 DECLARE(inflateEnd);
 DECLARE(inflateReset);
+DECLARE(inflateSync);
 DECLARE(inflateSetDictionary);
 DECLARE(inflateGetDictionary);
 DECLARE(inflateCopy);
@@ -100,6 +101,27 @@ static size_t lifecycle(void) {
     CHECK(fn_inflateEnd(&s) == Z_OK && !s.state);
     memcpy(output, &s.adler, sizeof(s.adler));
     return sizeof(s.adler);
+}
+
+static size_t synchronize(void) {
+    z_stream s = {0};
+    if (tracking) {
+        s.zalloc = track_alloc;
+        s.zfree = track_free;
+    }
+    CHECK(fn_inflateInit2_(&s, -15, ZLIB_VERSION, sizeof(s)) == Z_OK);
+    int rc;
+    do {
+        CHECK(s.total_in < input_len);
+        s.next_in = input + s.total_in;
+        size_t left = input_len - s.total_in;
+        s.avail_in = left > CHUNK ? CHUNK : left;
+        rc = fn_inflateSync(&s);
+        CHECK(rc == Z_OK || (rc == Z_DATA_ERROR && !s.avail_in));
+    } while (rc != Z_OK);
+    memcpy(output, &s.total_in, sizeof(s.total_in));
+    CHECK(fn_inflateEnd(&s) == Z_OK);
+    return sizeof(s.total_in);
 }
 
 static size_t dictionary(void) {
@@ -253,6 +275,15 @@ int main(int argc, char **argv) {
         LOAD(inflateInit2_);
         LOAD(inflateReset);
         LOAD(inflateEnd);
+    } else if (!strcmp(op, "inflate-sync")) {
+        operation = synchronize;
+        LOAD(inflateInit2_);
+        LOAD(inflateSync);
+        LOAD(inflateEnd);
+        input = realloc(input, input_len + 4);
+        CHECK(input);
+        memcpy(input + input_len, "\0\0\xff\xff", 4);
+        input_len += 4;
     } else if (!strcmp(op, "inflate-dict")) {
         operation = dictionary;
         LOAD(inflateInit2_);
@@ -305,7 +336,8 @@ int main(int argc, char **argv) {
         fflush(stdout);
     }
     long rss = peak_kib();
-    if (operation == stream || operation == lifecycle || operation == dictionary) {
+    if (operation == stream || operation == lifecycle ||
+        operation == dictionary || operation == synchronize) {
         tracking = 1;
         batch(1, &elapsed);
         CHECK(!live);

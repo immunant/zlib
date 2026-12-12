@@ -600,3 +600,61 @@ unsafe extern "C" fn inflate(s: *mut Stream, flush: c_int) -> c_int {
         _ => OK,
     }
 }
+
+// SAFETY: Unique zlib.h export. The caller lends an initialized stream and
+// a readable input buffer for the advertised number of bytes.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn inflateSync(s: *mut Stream) -> c_int {
+    // SAFETY: The caller lends the stream and decoder exclusively.
+    let Some(state) = (unsafe { checked(s) }) else {
+        return STREAM_ERROR;
+    };
+    // SAFETY: The stream's input fields are initialized by the caller.
+    let (mut src, mut remaining) = unsafe { ((*s).next_in, (*s).avail_in as usize) };
+    if remaining == 0 && state.decoder.bits < 8 {
+        return -5;
+    }
+    if remaining != 0 && src.is_null() {
+        return STREAM_ERROR;
+    }
+    loop {
+        let n = remaining.min(isize::MAX as usize);
+        // SAFETY: The input contract supplies n readable bytes at this
+        // offset. Use an empty slice for a potentially null next_in.
+        let data = if n == 0 {
+            &[][..]
+        } else {
+            unsafe { core::slice::from_raw_parts(src, n) }
+        };
+        let used = state.decoder.sync(data);
+        remaining -= used;
+        src = src.wrapping_add(used);
+        if state.decoder.have == 4 || remaining == 0 {
+            break;
+        }
+    }
+    // SAFETY: The stream fields are writable. Reset clears stale history
+    // and message but synchronized streams retain both byte totals.
+    unsafe {
+        (*s).next_in = src;
+        (*s).total_in = (*s)
+            .total_in
+            .wrapping_add(((*s).avail_in - remaining as c_uint) as c_ulong);
+        (*s).avail_in = remaining as c_uint;
+        if state.decoder.have != 4 {
+            return DATA_ERROR;
+        }
+        let flags = state.decoder.flags;
+        state.decoder.wrap = if flags == -1 {
+            0
+        } else {
+            state.decoder.wrap & !4
+        };
+        let totals = ((*s).total_in, (*s).total_out);
+        reset(state, false);
+        ((*s).total_in, (*s).total_out) = totals;
+        state.decoder.flags = flags;
+        state.decoder.mode = Mode::Type;
+    }
+    OK
+}
